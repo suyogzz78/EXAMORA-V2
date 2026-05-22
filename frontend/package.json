@@ -9,14 +9,18 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@react-three/drei": "^9.88.0",
+    "@react-three/fiber": "^8.15.12",
     "axios": "^1.7.2",
     "clsx": "^2.1.1",
     "face-api.js": "^0.22.2",
     "framer-motion": "^10.16.19",
     "lucide-react": "^0.383.0",
+    "motion": "^12.38.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.23.2",
+    "three": "^0.128.0",
     "zustand": "^4.5.2"
   },
   "devDependencies": {

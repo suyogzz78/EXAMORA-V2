@@ -38,7 +38,18 @@ export default function ExamRoom() {
   const streamRef = useRef(null);
   const timerRef = useRef(null);
   const proctoringIntervalRef = useRef(null);
-  const detectionIntervalRef = useRef(null);
+
+  // Capture current video frame as base64 for Python analysis
+  const captureFrameAsBase64 = () => {
+    if (!videoRef.current || !videoRef.current.videoWidth) return null;
+    
+    const canvas = document.createElement('canvas');
+    canvas.width = videoRef.current.videoWidth;
+    canvas.height = videoRef.current.videoHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.5); // Compressed to 50% quality
+  };
 
   // Load face-api models
   useEffect(() => {
@@ -69,7 +80,6 @@ export default function ExamRoom() {
       }
       if (timerRef.current) clearInterval(timerRef.current);
       if (proctoringIntervalRef.current) clearInterval(proctoringIntervalRef.current);
-      if (detectionIntervalRef.current) clearInterval(detectionIntervalRef.current);
     };
   }, []);
 
@@ -136,12 +146,15 @@ export default function ExamRoom() {
     if (sessionId) loadSession();
   }, [sessionId]);
 
-  // Proctoring check function
+  // Proctoring check function with Python integration
   const performProctoringCheck = async () => {
     if (!modelsLoaded || !videoRef.current) return;
     
     try {
       const faceapiModule = await loadFaceApi();
+      
+      // Capture frame for Python analysis
+      const frameImage = captureFrameAsBase64();
       
       // Detect face with descriptor
       const detection = await faceapiModule
@@ -177,32 +190,22 @@ export default function ExamRoom() {
       const faceCount = hasFace ? 1 : 0;
       
       // Update UI status
-      setProctoringStatus({
+      setProctoringStatus(prev => ({
+        ...prev,
         faceDetected: hasFace,
-        faceVerified: false,
         headStable: isHeadStable,
-        gazeNormal: true,
-        violations: 0
-      });
+      }));
       
-      // Send to backend
-      const proctoringData = {
-        sessionId,
-        liveDescriptor: faceDescriptor,
-        faceCount: faceCount,
-        headPose: { yaw: headYaw, pitch: headPitch, roll: 0 },
-        gazeAngle: { x: 0, y: 0 },
-        isFullscreen: !!document.fullscreenElement,
-        hasFocus: document.hasFocus()
-      };
+      // Send to backend with frame image for Python analysis
+      const result = await proctoringAPI.verify(
+        faceDescriptor,                                      // liveDescriptor
+        { yaw: headYaw, pitch: headPitch, roll: 0 },        // headPose
+        { x: 0, y: 0 },                                     // gazeAngle
+        faceCount,                                          // faceCount
+        sessionId,                                          // sessionId
+        frameImage                                          // frameImage for Python
+      );
       
-      console.log('📤 Sending proctoring data:', {
-        hasFace,
-        headYaw: headYaw.toFixed(1),
-        sessionId
-      });
-      
-      const result = await proctoringAPI.verify(proctoringData);
       console.log('📥 Proctoring result:', result.data);
       
       if (result.data.violations > 0) {
@@ -223,13 +226,13 @@ export default function ExamRoom() {
   useEffect(() => {
     if (!modelsLoaded || !sessionId) return;
     
-    console.log('🚀 Starting proctoring system...');
+    console.log('Starting proctoring system...');
     
-    // Run immediately
+    // Run immediately after 2 seconds
     setTimeout(performProctoringCheck, 2000);
     
-    // Then every 15 seconds
-    proctoringIntervalRef.current = setInterval(performProctoringCheck, 15000);
+    // Then every 3 seconds (more frequent for better detection)
+    proctoringIntervalRef.current = setInterval(performProctoringCheck, 3000);
     
     return () => {
       if (proctoringIntervalRef.current) clearInterval(proctoringIntervalRef.current);
@@ -306,13 +309,13 @@ export default function ExamRoom() {
             </div>
             
             <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs ${
-              proctoringStatus.headStable ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
+              proctoringStatus.headStable ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-400'
             }`}>
               <Monitor className="w-3 h-3" />
               <span>{proctoringStatus.headStable ? 'Head Stable' : 'Head Movement'}</span>
             </div>
             
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs bg-blue-500/20 text-blue-400">
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs bg-orange-500/20 text-orange-400">
               <Eye className="w-3 h-3" />
               <span>Violations: {proctoringStatus.violations}</span>
             </div>
@@ -329,7 +332,7 @@ export default function ExamRoom() {
 
       {/* Alert Banner */}
       {showAlert && (
-        <div className="fixed top-12 left-1/2 transform -translate-x-1/2 z-50 bg-yellow-500 text-black px-4 py-2 rounded-lg shadow-lg">
+        <div className="fixed top-12 left-1/2 transform -translate-x-1/2 z-50 bg-yellow-500 text-black px-4 py-2 rounded-lg shadow-lg animate-pulse">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4" />
             <span className="text-sm font-medium">{showAlert.message}</span>
@@ -338,10 +341,10 @@ export default function ExamRoom() {
       )}
 
       {/* Camera Preview */}
-      <div className="fixed bottom-4 right-4 w-40 h-30 rounded-lg overflow-hidden border-2 border-blue-500 shadow-lg z-50 bg-slate-800">
+      <div className="fixed bottom-4 right-4 w-48 h-36 rounded-lg overflow-hidden border-2 border-blue-500 shadow-lg z-50 bg-slate-800">
         <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-        <div className="absolute bottom-0 left-0 right-0 text-center bg-black/70 text-[8px] text-white py-0.5">
-          {proctoringStatus.faceDetected ? 'Face Detected ✓' : 'No Face Detected'}
+        <div className="absolute bottom-0 left-0 right-0 text-center bg-black/70 text-[10px] text-white py-0.5">
+          {proctoringStatus.faceDetected ? '✓ Face Detected' : '✗ No Face Detected'}
         </div>
       </div>
 
@@ -412,6 +415,20 @@ export default function ExamRoom() {
               className="w-full p-3 bg-slate-700/30 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none min-h-[150px]"
             />
           )}
+          
+          {currentQuestion?.type === 'coding' && (
+            <textarea
+              value={currentAnswer}
+              onChange={(e) => {
+                if (currentQuestion?._id) {
+                  setAnswers(prev => ({ ...prev, [currentQuestion._id]: e.target.value }));
+                }
+              }}
+              onBlur={() => currentQuestion?._id && handleSaveAnswer(currentQuestion._id, currentAnswer)}
+              placeholder="Write your code here..."
+              className="w-full p-3 bg-slate-700/30 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none min-h-[200px] font-mono text-sm"
+            />
+          )}
         </div>
 
         <div className="flex justify-between mt-6">
@@ -421,7 +438,7 @@ export default function ExamRoom() {
               if (currentQuestionIndex > 0) setCurrentQuestionIndex(prev => prev - 1);
             }}
             disabled={currentQuestionIndex === 0}
-            className="px-5 py-2 rounded-lg bg-slate-700 text-white disabled:opacity-50 hover:bg-slate-600"
+            className="px-5 py-2 rounded-lg bg-slate-700 text-white disabled:opacity-50 hover:bg-slate-600 transition-colors"
           >
             Previous
           </button>
@@ -436,7 +453,7 @@ export default function ExamRoom() {
               }
             }}
             disabled={submitting}
-            className="px-5 py-2 rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white font-semibold disabled:opacity-50"
+            className="px-5 py-2 rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white font-semibold disabled:opacity-50 transition-all hover:shadow-lg"
           >
             {currentQuestionIndex + 1 === exam?.questions?.length ? 'Submit Exam' : 'Next'}
           </button>
