@@ -1,5 +1,6 @@
 import Session from '../models/Session.js';
 import Exam from '../models/Exam.js';
+import { createSessionState } from '../services/knn.service.js';
 
 // GET /api/sessions — admin gets all, student gets own
 export const getSessions = async (req, res, next) => {
@@ -22,8 +23,9 @@ export const startSession = async (req, res, next) => {
     const exam = await Exam.findById(examId);
     if (!exam) return res.status(404).json({ message: 'Exam not found' });
 
-    // Check if face is registered
-    if (!req.user.faceDescriptor) {
+    // Check if face is registered (support both single and multiple descriptors)
+    const hasFaceRegistered = (req.user.faceDescriptors && req.user.faceDescriptors.length > 0) || req.user.faceDescriptor;
+    if (!hasFaceRegistered) {
       return res.status(400).json({ message: 'Please register your face first' });
     }
 
@@ -38,6 +40,11 @@ export const startSession = async (req, res, next) => {
       startedAt: new Date(),
       proctoringActive: true,
     });
+
+    // Create session state for proctoring (in-memory)
+    const sessionState = createSessionState(examId, req.user._id);
+    if (!global.proctoringSessions) global.proctoringSessions = new Map();
+    global.proctoringSessions.set(session._id.toString(), sessionState);
 
     res.status(201).json({ session });
   } catch (err) {
@@ -75,6 +82,12 @@ export const completeSession = async (req, res, next) => {
       { new: true }
     );
     if (!session) return res.status(404).json({ message: 'Session not found' });
+    
+    // Clean up session state from memory
+    if (global.proctoringSessions) {
+      global.proctoringSessions.delete(req.params.id);
+    }
+    
     res.json({ session });
   } catch (err) {
     next(err);
@@ -92,7 +105,15 @@ export const getSessionById = async (req, res, next) => {
       return res.status(404).json({ message: 'Session not found' });
     }
     
-    res.json({ session });
+    // Get proctoring state if exists
+    const proctoringState = global.proctoringSessions?.get(req.params.id);
+    
+    res.json({ 
+      session,
+      proctoringActive: !!proctoringState,
+      totalScore: proctoringState?.totalScore || 0,
+      flagged: proctoringState?.flagged || false
+    });
   } catch (err) {
     next(err);
   }
@@ -103,7 +124,6 @@ export const updateGrades = async (req, res, next) => {
   try {
     const { answers, score, totalPoints, percentage, passed } = req.body;
     
-    // Find the session
     const session = await Session.findById(req.params.id);
     
     if (!session) {
@@ -129,7 +149,6 @@ export const updateGrades = async (req, res, next) => {
     
     await session.save();
     
-    // Return populated session
     const populatedSession = await Session.findById(req.params.id)
       .populate('exam', 'title type passingScore questions totalPoints')
       .populate('student', 'name email');

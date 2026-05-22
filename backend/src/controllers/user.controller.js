@@ -29,13 +29,23 @@ export const updateProfile = async (req, res, next) => {
 export const getFaceStatus = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
-    const registered = !!user.faceDescriptor;
+    
+    // Check both possible field names
+    const hasFaceDescriptor = !!(user.faceDescriptor || 
+                                 (user.faceDescriptors && user.faceDescriptors.length > 0));
+    
+    console.log('Face status check for:', user.email);
+    console.log('faceDescriptor exists:', !!user.faceDescriptor);
+    console.log('faceDescriptors exists:', !!(user.faceDescriptors && user.faceDescriptors.length > 0));
+    console.log('Result - faceRegistered:', hasFaceDescriptor);
+    
     res.json({
-      faceRegistered: registered,
+      faceRegistered: hasFaceDescriptor,
       faceRegisteredAt: user.faceRegisteredAt,
       faceImageUrl: user.faceImageUrl,
     });
   } catch (err) {
+    console.error('Get face status error:', err);
     next(err);
   }
 };

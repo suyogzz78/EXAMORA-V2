@@ -1,17 +1,13 @@
 import User from '../models/User.js';
 import { signToken } from '../utils/jwt.js';
+import { pythonAPI } from '../services/python.service.js';
 
-// POST /api/auth/register
 export const register = async (req, res, next) => {
   try {
     const { name, email, password, role } = req.body;
-
     const existing = await User.findOne({ email });
     if (existing) return res.status(409).json({ message: 'Email already registered' });
-
-    // Only allow 'admin' if explicitly requested (you can restrict this further)
     const user = await User.create({ name, email, password, role: role === 'admin' ? 'admin' : 'student' });
-
     const token = signToken(user._id, user.role);
     res.status(201).json({ token, user });
   } catch (err) {
@@ -19,7 +15,6 @@ export const register = async (req, res, next) => {
   }
 };
 
-// POST /api/auth/login
 export const login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
@@ -28,7 +23,6 @@ export const login = async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid email or password' });
     }
     if (!user.isActive) return res.status(403).json({ message: 'Account deactivated' });
-
     const token = signToken(user._id, user.role);
     const { password: _, ...safeUser } = user.toObject();
     res.json({ token, user: safeUser });
@@ -37,26 +31,41 @@ export const login = async (req, res, next) => {
   }
 };
 
-// GET /api/auth/me
 export const getMe = async (req, res) => {
-  res.json({ user: req.user });
+  const user = req.user.toObject();
+  res.json({ user });
 };
 
-// POST /api/auth/register-face  — store face descriptor for KNN
 export const registerFace = async (req, res, next) => {
   try {
-    const { faceDescriptor, faceImageUrl } = req.body;
-    if (!faceDescriptor || !Array.isArray(faceDescriptor)) {
-      return res.status(400).json({ message: 'faceDescriptor array is required' });
+    const { frameBase64 } = req.body;
+    
+    console.log('📸 Register face request received');
+    console.log('Has frameBase64:', !!frameBase64);
+    console.log('frameBase64 length:', frameBase64?.length);
+    
+    if (!frameBase64) {
+      return res.status(400).json({ message: 'frameBase64 is required' });
     }
-
-    req.user.faceDescriptor = faceDescriptor;
+    
+    const pythonResult = await pythonAPI.registerFace(frameBase64, req.user._id.toString());
+    
+    if (!pythonResult.success) {
+      return res.status(400).json({ message: pythonResult.error });
+    }
+    
+    if (!req.user.faceDescriptors) req.user.faceDescriptors = [];
+    req.user.faceDescriptors.push(pythonResult.embedding);
     req.user.faceRegisteredAt = new Date();
-    if (faceImageUrl) req.user.faceImageUrl = faceImageUrl;
     await req.user.save();
-
-    res.json({ message: 'Face registered successfully', faceRegisteredAt: req.user.faceRegisteredAt });
+    
+    res.json({ 
+      message: 'Face registered',
+      samplesCollected: req.user.faceDescriptors.length,
+      modelReady: pythonResult.model_ready
+    });
   } catch (err) {
-    next(err);
+    console.error('Register face error:', err);
+    res.status(500).json({ message: err.message });
   }
 };
