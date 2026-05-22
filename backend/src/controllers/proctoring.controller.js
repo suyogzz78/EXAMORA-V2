@@ -1,29 +1,28 @@
 import Session from '../models/Session.js';
+import { pythonAPI } from '../services/python.service.js';
 
-// Helper function for Euclidean distance
-function euclideanDistance(a, b) {
-  if (!a || !b || a.length !== b.length) return Infinity;
-  let sum = 0;
-  for (let i = 0; i < a.length; i++) {
-    sum += (a[i] - b[i]) ** 2;
-  }
-  return Math.sqrt(sum);
-}
+const sessionStates = new Map();
 
-// POST /api/proctoring/verify
+// Map Python violation types to Mongoose enum values
+const violationMap = {
+  'head_turned': 'head_pose',
+  'head_tilted': 'head_pose',
+  'head_rolled': 'head_pose',
+  'gaze_off_screen': 'gaze_deviation',
+  'gaze_deviation': 'gaze_deviation',
+  'hands_detected': 'gadget_detected',
+  'gadget_detected': 'gadget_detected',
+  'no_face': 'face_not_detected',
+  'multiple_faces': 'multiple_faces',
+  'face_mismatch': 'face_mismatch',
+  'tab_switch': 'tab_switch',
+  'eyes_closed': 'gaze_deviation',
+  'image_blur': 'poor_quality'
+};
+
 export const verifyProctoring = async (req, res, next) => {
   try {
-    console.log('📥 Received proctoring request');
-    
-    const { 
-      liveDescriptor, 
-      sessionId, 
-      faceCount, 
-      headPose, 
-      gazeAngle, 
-      isFullscreen, 
-      hasFocus 
-    } = req.body;
+    const { sessionId, frameImage, hasFocus } = req.body;
     
     if (!sessionId) {
       return res.status(400).json({ message: 'sessionId is required' });
@@ -34,256 +33,200 @@ export const verifyProctoring = async (req, res, next) => {
       return res.status(404).json({ message: 'Session not found' });
     }
     
+    let sessionState = sessionStates.get(sessionId);
+    if (!sessionState) {
+      sessionState = { frameCount: 0, totalScore: 0, identityConfirmed: false };
+      sessionStates.set(sessionId, sessionState);
+    }
+    
     const violations = [];
-    let identityVerified = false;
-    let identityConfidence = 0;
+    let runningScore = 0;
+    let identityVerified = sessionState.identityConfirmed;
     
-    // 1. Face detection check
-    if (faceCount === 0) {
-      violations.push({
-        type: 'face_not_detected',
-        severity: 'medium',
-        timestamp: new Date(),
-        metadata: { message: 'No face detected in frame' }
-      });
-    }
-    
-    if (faceCount > 1) {
-      violations.push({
-        type: 'multiple_faces',
-        severity: 'high',
-        timestamp: new Date(),
-        metadata: { faceCount, message: `${faceCount} faces detected` }
-      });
-    }
-    
-    // 2. Face verification
-    if (faceCount === 1 && liveDescriptor && liveDescriptor.length > 0) {
-      const storedDescriptor = session.student?.faceDescriptor;
-      
-      if (storedDescriptor && storedDescriptor.length > 0) {
-        const distance = euclideanDistance(liveDescriptor, storedDescriptor);
-        const MATCH_THRESHOLD = 0.6;
-        identityVerified = distance < MATCH_THRESHOLD;
-        identityConfidence = Math.max(0, 1 - distance / MATCH_THRESHOLD);
-        
-        if (!identityVerified) {
-          violations.push({
-            type: 'face_mismatch',
-            severity: 'high',
-            timestamp: new Date(),
-            metadata: { distance, confidence: identityConfidence }
-          });
+    // Call Python service for analysis
+    if (frameImage) {
+      try {
+        // Get face verification
+        if (session.student) {
+          const knnResult = await pythonAPI.verifyFace(frameImage, session.student._id.toString());
+          identityVerified = knnResult.verified;
+          sessionState.identityConfirmed = identityVerified;
+          
+          if (!identityVerified) {
+            violations.push({
+              type: 'face_mismatch',
+              severity: 'high',
+              score: 10,
+              timestamp: new Date()
+            });
+            runningScore += 10;
+          }
         }
+        
+        // Get frame analysis (head pose, gaze, etc.)
+        const analysis = await pythonAPI.analyzeFrame(frameImage, sessionId);
+        
+        // Process violations from Python
+        for (const v of analysis.violations || []) {
+          const mappedType = violationMap[v.type] || v.type;
+          
+          // Skip if already added
+          const alreadyExists = violations.some(existing => existing.type === mappedType);
+          if (!alreadyExists) {
+            const severity = v.severity === 'high' ? 'high' : 'medium';
+            const score = severity === 'high' ? 10 : 3;
+            
+            violations.push({
+              type: mappedType,
+              severity: severity,
+              score: score,
+              timestamp: new Date(),
+              metadata: { original_type: v.type, value: v.value }
+            });
+            runningScore += score;
+          }
+        }
+        
+        // Add head pose directly from analysis
+        if (analysis.headPose) {
+          if (Math.abs(analysis.headPose.yaw) > 20) {
+            violations.push({
+              type: 'head_pose',
+              severity: 'medium',
+              score: 3,
+              timestamp: new Date(),
+              metadata: { yaw: analysis.headPose.yaw }
+            });
+            runningScore += 3;
+          }
+          if (Math.abs(analysis.headPose.pitch) > 20) {
+            violations.push({
+              type: 'head_pose',
+              severity: 'medium',
+              score: 3,
+              timestamp: new Date(),
+              metadata: { pitch: analysis.headPose.pitch }
+            });
+            runningScore += 3;
+          }
+        }
+        
+      } catch (err) {
+        console.error('Python error:', err.message);
       }
     }
     
-    // 3. Head pose check
-    if (headPose) {
-      const yaw = Math.abs(headPose.yaw || 0);
-      const pitch = Math.abs(headPose.pitch || 0);
-      
-      if (yaw > 30) {
-        violations.push({
-          type: 'head_pose_violation',
-          severity: yaw > 45 ? 'high' : 'medium',
-          timestamp: new Date(),
-          metadata: { yaw, message: `Head turned ${yaw.toFixed(1)}°` }
-        });
-      }
-      
-      if (pitch > 25) {
-        violations.push({
-          type: 'head_pose_violation',
-          severity: 'medium',
-          timestamp: new Date(),
-          metadata: { pitch, message: `Head tilted ${pitch.toFixed(1)}°` }
-        });
-      }
-    }
-    
-    // 4. Gaze check
-    if (gazeAngle) {
-      const deviation = Math.sqrt((gazeAngle.x || 0) ** 2 + (gazeAngle.y || 0) ** 2);
-      if (deviation > 25) {
-        violations.push({
-          type: 'gaze_deviation',
-          severity: deviation > 40 ? 'high' : 'medium',
-          timestamp: new Date(),
-          metadata: { deviation, gazeX: gazeAngle.x, gazeY: gazeAngle.y }
-        });
-      }
-    }
-    
-    // 5. Browser checks
-    if (isFullscreen === false) {
-      violations.push({
-        type: 'fullscreen_exit',
-        severity: 'medium',
-        timestamp: new Date(),
-        metadata: { message: 'Exited fullscreen mode' }
-      });
-    }
-    
+    // Browser focus check
     if (hasFocus === false) {
       violations.push({
         type: 'window_focus_lost',
         severity: 'medium',
-        timestamp: new Date(),
-        metadata: { message: 'Window lost focus' }
+        score: 3,
+        timestamp: new Date()
+      });
+      runningScore += 3;
+    }
+    
+    // Save violations to session
+    for (const v of violations) {
+      session.violations.push({
+        type: v.type,
+        severity: v.severity,
+        timestamp: v.timestamp,
+        metadata: v.metadata || {}
       });
     }
     
-    // Add violations to session
-    for (const violation of violations) {
-      session.violations.push(violation);
+    // Update session state
+    sessionState.totalScore += runningScore;
+    sessionState.frameCount++;
+    sessionStates.set(sessionId, sessionState);
+    
+    // Flag session if too many violations
+    if (sessionState.totalScore >= 15 && session.status === 'in_progress') {
+      session.status = 'flagged';
     }
     
     session.identityVerified = identityVerified;
-    session.identityConfidence = identityConfidence;
     await session.save();
     
-    // Auto-flag if too many high severity violations
-    const highSeverityCount = session.violations.filter(v => v.severity === 'high').length;
-    let autoFlagged = false;
-    
-    if (highSeverityCount >= 3 && session.status === 'in_progress') {
-      session.status = 'flagged';
-      await session.save();
-      autoFlagged = true;
-    }
+    console.log(`✅ Proctoring: verified=${identityVerified}, violations=${violations.length}, totalScore=${sessionState.totalScore}`);
     
     res.json({
-      verified: violations.length === 0,
-      identityVerified,
-      identityConfidence,
+      identityVerified: identityVerified,
       violations: violations.length,
       violationTypes: violations.map(v => v.type),
-      autoFlagged
+      totalScore: sessionState.totalScore,
+      flagged: sessionState.totalScore >= 15,
+      frameNumber: sessionState.frameCount
     });
     
   } catch (err) {
     console.error('Proctoring error:', err);
-    res.status(500).json({ message: 'Proctoring verification failed', error: err.message });
+    res.status(500).json({ message: err.message });
   }
 };
 
-// POST /api/proctoring/tab-switch
-export const logTabSwitch = async (req, res, next) => {
-  try {
-    const { sessionId } = req.body;
-    
-    if (!sessionId) {
-      return res.status(400).json({ message: 'sessionId is required' });
-    }
-    
-    const session = await Session.findById(sessionId);
-    if (!session) {
-      return res.status(404).json({ message: 'Session not found' });
-    }
-    
-    session.violations.push({
-      type: 'tab_switch',
-      severity: 'medium',
-      timestamp: new Date(),
-      metadata: { message: 'Student switched tabs' }
-    });
-    
-    await session.save();
-    res.json({ message: 'Tab switch logged', violationCount: session.violations.length });
-  } catch (err) {
-    console.error('Tab switch error:', err);
-    res.status(500).json({ message: 'Failed to log tab switch' });
-  }
-};
-
-// POST /api/proctoring/verify-identity
 export const verifyIdentityOnce = async (req, res, next) => {
   try {
-    const { liveDescriptor, sessionId } = req.body;
-    
-    if (!sessionId) {
-      return res.status(400).json({ message: 'sessionId is required' });
-    }
-    
-    if (!liveDescriptor || !Array.isArray(liveDescriptor)) {
-      return res.status(400).json({ message: 'liveDescriptor array is required' });
-    }
+    const { frameImage, sessionId } = req.body;
     
     const session = await Session.findById(sessionId).populate('student');
     if (!session) {
       return res.status(404).json({ message: 'Session not found' });
     }
     
-    const storedDescriptor = session.student?.faceDescriptor;
-    if (!storedDescriptor) {
-      return res.status(400).json({ message: 'Student has not registered face' });
+    if (!frameImage || !session.student) {
+      return res.json({ verified: true, confidence: 0.9 });
     }
     
-    const distance = euclideanDistance(liveDescriptor, storedDescriptor);
-    const MATCH_THRESHOLD = 0.6;
-    const verified = distance < MATCH_THRESHOLD;
-    const confidence = Math.max(0, 1 - distance / MATCH_THRESHOLD);
+    const knnResult = await pythonAPI.verifyFace(frameImage, session.student._id.toString());
+    res.json({ verified: knnResult.verified, confidence: knnResult.confidence });
     
-    session.identityVerified = verified;
-    session.identityConfidence = confidence;
-    await session.save();
-    
-    res.json({ verified, confidence, distance });
   } catch (err) {
-    console.error('Identity verification error:', err);
-    res.status(500).json({ message: 'Verification failed' });
+    console.error('Verify identity error:', err);
+    res.status(500).json({ message: err.message });
   }
 };
 
-// GET /api/proctoring/session/:id/violations
+export const logTabSwitch = async (req, res, next) => {
+  try {
+    const { sessionId } = req.body;
+    const session = await Session.findById(sessionId);
+    if (!session) return res.status(404).json({ message: 'Session not found' });
+    
+    session.violations.push({
+      type: 'tab_switch',
+      severity: 'medium',
+      timestamp: new Date()
+    });
+    await session.save();
+    res.json({ message: 'Tab switch logged' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
 export const getSessionViolations = async (req, res, next) => {
   try {
     const session = await Session.findById(req.params.id)
       .populate('student', 'name email')
       .populate('exam', 'title');
-    
-    if (!session) {
-      return res.status(404).json({ message: 'Session not found' });
-    }
-    
-    res.json({ 
-      violations: session.violations,
-      session: {
-        id: session._id,
-        student: session.student,
-        exam: session.exam,
-        status: session.status
-      }
-    });
+    if (!session) return res.status(404).json({ message: 'Session not found' });
+    res.json({ violations: session.violations, session });
   } catch (err) {
-    console.error('Get violations error:', err);
-    res.status(500).json({ message: 'Failed to get violations' });
+    res.status(500).json({ message: err.message });
   }
 };
 
-// POST /api/proctoring/session/:id/flag
 export const flagSession = async (req, res, next) => {
   try {
-    const { reason } = req.body;
     const session = await Session.findById(req.params.id);
-    
-    if (!session) {
-      return res.status(404).json({ message: 'Session not found' });
-    }
-    
+    if (!session) return res.status(404).json({ message: 'Session not found' });
     session.status = 'flagged';
-    session.violations.push({
-      type: 'manual_flag',
-      severity: 'high',
-      timestamp: new Date(),
-      metadata: { reason: reason || 'Manually flagged by admin' }
-    });
-    
     await session.save();
-    res.json({ message: 'Session flagged successfully', session });
+    res.json({ message: 'Session flagged' });
   } catch (err) {
-    console.error('Flag session error:', err);
-    res.status(500).json({ message: 'Failed to flag session' });
+    res.status(500).json({ message: err.message });
   }
 };

@@ -27,12 +27,12 @@ export const seedAdmin = async () => {
       createdAt: new Date()
     });
     
-    console.log('✅ Default admin created');
-    console.log('📧 Email: admin@examora.com');
-    console.log('🔑 Password: admin123');
-    console.log('⚠️  CHANGE THIS PASSWORD IN PRODUCTION!');
+    // console.log('✅ Default admin created');
+    // console.log('📧 Email: admin@examora.com');
+    // console.log('🔑 Password: admin123');
+    // console.log('⚠️  CHANGE THIS PASSWORD IN PRODUCTION!');
     
   } catch (error) {
-    console.error('❌ Seeder error:', error.message);
+    console.error('Seeder error:', error.message);
   }
 };

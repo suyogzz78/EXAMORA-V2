@@ -27,9 +27,13 @@ const userSchema = new mongoose.Schema({
     default: 'student',
   },
   faceDescriptor: {
-    type: [Number],
-    default: null,
-  },
+  type: [Number],
+  default: null,
+},
+faceDescriptors: {
+  type: [[Number]],  // Array of arrays for multiple samples
+  default: [],
+},
   faceRegisteredAt: {
     type: Date,
     default: null,

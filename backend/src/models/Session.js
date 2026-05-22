@@ -1,90 +1,107 @@
-import mongoose from 'mongoose';
+import mongoose from "mongoose";
 
-const violationSchema = new mongoose.Schema({
-  type: {
-    type: String,
-    enum: [
-      'face_not_detected',
-      'multiple_faces',
-      'face_mismatch',
-      'gaze_deviation',
-      'head_pose_violation',
-      'tab_switch',
-      'gadget_detected',
-      'fullscreen_exit',
-      'manual_flag'
-    ],
-    required: true,
+const violationSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: [
+        "face_not_detected",
+        "multiple_faces",
+        "face_mismatch",
+        "gaze_deviation",
+        "gaze_off_screen", // ← ADD THIS
+        "head_pose",
+        "head_turned", // ← ADD THIS
+        "head_tilted", // ← ADD THIS
+        "tab_switch",
+        "gadget_detected",
+        "fullscreen_exit",
+        "window_focus_lost",
+        "no_face",
+        "manual_flag",
+        "identity_failure",
+        "poor_quality",
+        "hands_detected",
+      ],
+      required: true,
+    },
+    severity: {
+      type: String,
+      enum: ["low", "medium", "high"],
+      default: "medium",
+    },
+    timestamp: { type: Date, default: Date.now },
+    metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
-  severity: {
-    type: String,
-    enum: ['low', 'medium', 'high'],
-    default: 'medium',
-  },
-  timestamp: { type: Date, default: Date.now },
-  metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
-}, { _id: true });
+  { _id: true },
+);
 
-const answerSchema = new mongoose.Schema({
-  questionId: { type: mongoose.Schema.Types.ObjectId, required: true },
-  answer: { type: String, default: '' },
-  submittedAt: { type: Date, default: null },
-  score: { type: Number, default: null }, // Add score per question
-  feedback: { type: String, default: '' }, // Add feedback per question
-}, { _id: true });
+const answerSchema = new mongoose.Schema(
+  {
+    questionId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    answer: { type: String, default: "" },
+    submittedAt: { type: Date, default: null },
+    score: { type: Number, default: null }, // Add score per question
+    feedback: { type: String, default: "" }, // Add feedback per question
+  },
+  { _id: true },
+);
 
-const sessionSchema = new mongoose.Schema({
-  exam: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'Exam',
-    required: true,
+const sessionSchema = new mongoose.Schema(
+  {
+    exam: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Exam",
+      required: true,
+    },
+    student: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["pending", "in_progress", "completed", "flagged", "terminated"],
+      default: "pending",
+    },
+    startedAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null },
+    answers: {
+      type: [answerSchema],
+      default: [],
+    },
+    violations: {
+      type: [violationSchema],
+      default: [],
+    },
+    score: { type: Number, default: null },
+    totalPoints: { type: Number, default: null }, // Add total points
+    percentage: { type: Number, default: null }, // Add percentage
+    passed: { type: Boolean, default: false }, // Add pass/fail status
+    gradedAt: { type: Date, default: null }, // Add when graded
+    proctoringActive: { type: Boolean, default: false },
+    identityVerified: { type: Boolean, default: false },
+    identityConfidence: { type: Number, default: null },
   },
-  student: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true,
-  },
-  status: {
-    type: String,
-    enum: ['pending', 'in_progress', 'completed', 'flagged', 'terminated'],
-    default: 'pending',
-  },
-  startedAt: { type: Date, default: null },
-  completedAt: { type: Date, default: null },
-  answers: {
-    type: [answerSchema],
-    default: []
-  },
-  violations: {
-    type: [violationSchema],
-    default: []
-  },
-  score: { type: Number, default: null },
-  totalPoints: { type: Number, default: null }, // Add total points
-  percentage: { type: Number, default: null }, // Add percentage
-  passed: { type: Boolean, default: false }, // Add pass/fail status
-  gradedAt: { type: Date, default: null }, // Add when graded
-  proctoringActive: { type: Boolean, default: false },
-  identityVerified: { type: Boolean, default: false },
-  identityConfidence: { type: Number, default: null },
-}, { timestamps: true });
+  { timestamps: true },
+);
 
 // Virtual: violation counts
-sessionSchema.virtual('violationCount').get(function () {
+sessionSchema.virtual("violationCount").get(function () {
   if (!this.violations || !Array.isArray(this.violations)) {
     return 0;
   }
   return this.violations.length;
 });
 
-sessionSchema.virtual('highSeverityViolations').get(function () {
+sessionSchema.virtual("highSeverityViolations").get(function () {
   if (!this.violations || !Array.isArray(this.violations)) {
     return 0;
   }
-  return this.violations.filter(v => v.severity === 'high').length;
+  return this.violations.filter((v) => v.severity === "high").length;
 });
 
-sessionSchema.set('toJSON', { virtuals: true });
-sessionSchema.set('toObject', { virtuals: true });
+sessionSchema.set("toJSON", { virtuals: true });
+sessionSchema.set("toObject", { virtuals: true });
 
-export default mongoose.model('Session', sessionSchema);
+export default mongoose.model("Session", sessionSchema);

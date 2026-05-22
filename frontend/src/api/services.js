@@ -8,19 +8,15 @@ export const authAPI = {
 
   getMe: () => api.get("/auth/me"),
 
-  registerFace: (faceDescriptor, faceImageUrl) =>
-    api.post("/auth/register-face", { faceDescriptor, faceImageUrl }),
+  registerFace: (frameBase64) =>
+    api.post("/auth/register-face", { frameBase64 }),  // ← CHANGED
 };
 
 export const examAPI = {
   list: () => api.get("/exams"),
-
   getById: (id) => api.get(`/exams/${id}`),
-
   create: (data) => api.post("/exams", data),
-
   update: (id, data) => api.put(`/exams/${id}`, data),
-
   delete: (id) => api.delete(`/exams/${id}`),
 };
 
@@ -34,16 +30,26 @@ export const sessionAPI = {
   updateGrades: (sessionId, gradeData) =>
     api.put(`/sessions/${sessionId}/grades`, gradeData),
 };
-export const proctoringAPI = {
-  verify: (liveDescriptor, headPose, gazeAngle, faceCount, sessionId) =>
-    api.post("/proctoring/verify", {
-      liveDescriptor,
-      headPose,
-      gazeAngle,
-      faceCount,
-      sessionId,
-    }),
 
+export const proctoringAPI = {
+  verify: async (liveDescriptor, headPose, gazeAngle, faceCount, sessionId, frameImage) => {
+    const payload = {
+      liveDescriptor: liveDescriptor || [],
+      headPose: headPose || { yaw: 0, pitch: 0, roll: 0 },
+      gazeAngle: gazeAngle || { x: 0, y: 0 },
+      faceCount: faceCount || 0,
+      sessionId: sessionId,
+      isFullscreen: !!document.fullscreenElement,
+      hasFocus: document.hasFocus()
+    };
+    
+    if (frameImage) {
+      payload.frameImage = frameImage;
+    }
+    
+    return api.post('/proctoring/verify', payload);
+  },
+  
   verifyIdentity: (liveDescriptor, sessionId) =>
     api.post("/proctoring/verify-identity", { liveDescriptor, sessionId }),
 
@@ -59,8 +65,6 @@ export const proctoringAPI = {
 
 export const userAPI = {
   getProfile: () => api.get("/users/profile"),
-
   updateProfile: (name, email) => api.put("/users/profile", { name, email }),
-
   getFaceStatus: () => api.get("/users/face-status"),
 };
