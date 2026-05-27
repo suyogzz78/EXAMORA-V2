@@ -14,8 +14,7 @@ export const seedAdmin = async () => {
       return;
     }
     
-    // Create default admin (ONLY FOR DEVELOPMENT)
-    // CHANGE PASSWORD TO SIMPLE ONE
+
     const hashedPassword = await bcrypt.hash('admin123', 10);
     
     const admin = await User.create({
@@ -27,10 +26,7 @@ export const seedAdmin = async () => {
       createdAt: new Date()
     });
     
-    // console.log('✅ Default admin created');
-    // console.log('📧 Email: admin@examora.com');
-    // console.log('🔑 Password: admin123');
-    // console.log('⚠️  CHANGE THIS PASSWORD IN PRODUCTION!');
+
     
   } catch (error) {
     console.error('Seeder error:', error.message);

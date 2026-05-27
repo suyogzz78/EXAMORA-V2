@@ -9,10 +9,10 @@ const violationSchema = new mongoose.Schema(
         "multiple_faces",
         "face_mismatch",
         "gaze_deviation",
-        "gaze_off_screen", // ← ADD THIS
+        "gaze_off_screen",
         "head_pose",
-        "head_turned", // ← ADD THIS
-        "head_tilted", // ← ADD THIS
+        "head_turned",
+        "head_tilted",
         "tab_switch",
         "gadget_detected",
         "fullscreen_exit",
@@ -22,6 +22,13 @@ const violationSchema = new mongoose.Schema(
         "identity_failure",
         "poor_quality",
         "hands_detected",
+        "speech_detected",
+        "suspicious_audio",
+        "student_absent",
+        "external_help",
+        "prolonged_silence",
+        "multiple_speakers",
+        "loud_noise"
       ],
       required: true,
     },
@@ -29,6 +36,14 @@ const violationSchema = new mongoose.Schema(
       type: String,
       enum: ["low", "medium", "high"],
       default: "medium",
+    },
+    score: {
+      type: Number,
+      default: 0,
+    },
+    message: {
+      type: String,
+      default: "",
     },
     timestamp: { type: Date, default: Date.now },
     metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
@@ -41,8 +56,8 @@ const answerSchema = new mongoose.Schema(
     questionId: { type: mongoose.Schema.Types.ObjectId, required: true },
     answer: { type: String, default: "" },
     submittedAt: { type: Date, default: null },
-    score: { type: Number, default: null }, // Add score per question
-    feedback: { type: String, default: "" }, // Add feedback per question
+    score: { type: Number, default: null },
+    feedback: { type: String, default: "" },
   },
   { _id: true },
 );
@@ -74,11 +89,23 @@ const sessionSchema = new mongoose.Schema(
       type: [violationSchema],
       default: [],
     },
+    violationScore: {
+      type: Number,
+      default: 0,
+    },
+    flaggedReason: {
+      type: String,
+      default: null,
+    },
+    flaggedAt: {
+      type: Date,
+      default: null,
+    },
     score: { type: Number, default: null },
-    totalPoints: { type: Number, default: null }, // Add total points
-    percentage: { type: Number, default: null }, // Add percentage
-    passed: { type: Boolean, default: false }, // Add pass/fail status
-    gradedAt: { type: Date, default: null }, // Add when graded
+    totalPoints: { type: Number, default: null },
+    percentage: { type: Number, default: null },
+    passed: { type: Boolean, default: false },
+    gradedAt: { type: Date, default: null },
     proctoringActive: { type: Boolean, default: false },
     identityVerified: { type: Boolean, default: false },
     identityConfidence: { type: Number, default: null },
@@ -86,7 +113,6 @@ const sessionSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-// Virtual: violation counts
 sessionSchema.virtual("violationCount").get(function () {
   if (!this.violations || !Array.isArray(this.violations)) {
     return 0;
@@ -99,6 +125,19 @@ sessionSchema.virtual("highSeverityViolations").get(function () {
     return 0;
   }
   return this.violations.filter((v) => v.severity === "high").length;
+});
+
+sessionSchema.virtual("audioViolations").get(function () {
+  if (!this.violations || !Array.isArray(this.violations)) {
+    return [];
+  }
+  return this.violations.filter(v => 
+    ["speech_detected", "suspicious_audio", "student_absent", "external_help", "prolonged_silence", "multiple_speakers", "loud_noise"].includes(v.type)
+  );
+});
+
+sessionSchema.virtual("audioViolationCount").get(function () {
+  return this.audioViolations.length;
 });
 
 sessionSchema.set("toJSON", { virtuals: true });
