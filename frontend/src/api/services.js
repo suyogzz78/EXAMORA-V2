@@ -1,3 +1,4 @@
+
 import api from "./client.js";
 
 export const authAPI = {
@@ -9,7 +10,7 @@ export const authAPI = {
   getMe: () => api.get("/auth/me"),
 
   registerFace: (frameBase64) =>
-    api.post("/auth/register-face", { frameBase64 }),  // ← CHANGED
+    api.post("/auth/register-face", { frameBase64 }),
 };
 
 export const examAPI = {
@@ -61,6 +62,18 @@ export const proctoringAPI = {
 
   flagSession: (sessionId, reason) =>
     api.post(`/proctoring/session/${sessionId}/flag`, { reason }),
+
+
+  logAudioViolation: (sessionId, violation) =>
+    api.post("/proctoring/audio-violation", { sessionId, violation }),
+  
+  
+  getAudioViolations: (sessionId) =>
+    api.get(`/proctoring/session/${sessionId}/audio-violations`),
+  
+
+  getAudioStats: (sessionId) =>
+    api.get(`/proctoring/session/${sessionId}/audio-stats`),
 };
 
 export const userAPI = {
