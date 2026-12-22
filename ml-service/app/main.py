@@ -13,6 +13,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from insightface.app import FaceAnalysis
 from pydantic import BaseModel, Field
 
+from app.pose import pose_from_kps
+
 TOKEN = os.environ["ML_INTERNAL_TOKEN"]
 # Cosine similarity cutoff for buffalo_l (w600k_r50): genuine webcam pairs sit ~0.5-0.8, impostors < 0.2.
 MATCH_THRESHOLD = float(os.getenv("MATCH_THRESHOLD", "0.35"))
@@ -23,11 +25,13 @@ MAX_IMAGE_BYTES = 2_000_000
 # buffalo_s (MobileFaceNet) fits small hosts like a 512 MB free tier, at lower accuracy than buffalo_l.
 MODEL_NAME = os.getenv("MODEL_NAME", "buffalo_l")
 DET_SIZE = int(os.getenv("DET_SIZE", "640"))
+# "kps" skips the 3D-landmark model (the biggest one) and estimates pose from the 5 detector keypoints.
+POSE_FROM_KPS = os.getenv("POSE_SOURCE", "landmarks") == "kps"
 
 face_app = FaceAnalysis(
     name=MODEL_NAME,
     root=os.getenv("MODEL_ROOT", "/models"),
-    allowed_modules=["detection", "recognition", "landmark_3d_68"],
+    allowed_modules=["detection", "recognition"] + ([] if POSE_FROM_KPS else ["landmark_3d_68"]),
     providers=["CPUExecutionProvider"],
 )
 face_app.prepare(ctx_id=-1, det_size=(DET_SIZE, DET_SIZE))
@@ -57,6 +61,9 @@ def decode_image(data: str) -> np.ndarray:
 
 def detect(img: np.ndarray):
     faces = [f for f in face_app.get(img) if f.det_score >= MIN_DET_SCORE]
+    if POSE_FROM_KPS:
+        for f in faces:
+            f["pose"] = pose_from_kps(f.kps, img.shape[1], img.shape[0])
     # Largest face first: that's the person sitting at the camera.
     return sorted(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]), reverse=True)
 
