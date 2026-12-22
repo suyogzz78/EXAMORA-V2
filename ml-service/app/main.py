@@ -20,13 +20,17 @@ MIN_DET_SCORE = float(os.getenv("MIN_DET_SCORE", "0.6"))
 MIN_FACE_PX = 60
 MAX_IMAGE_BYTES = 2_000_000
 
+# buffalo_s (MobileFaceNet) fits small hosts like a 512 MB free tier, at lower accuracy than buffalo_l.
+MODEL_NAME = os.getenv("MODEL_NAME", "buffalo_l")
+DET_SIZE = int(os.getenv("DET_SIZE", "640"))
+
 face_app = FaceAnalysis(
-    name="buffalo_l",
+    name=MODEL_NAME,
     root=os.getenv("MODEL_ROOT", "/models"),
     allowed_modules=["detection", "recognition", "landmark_3d_68"],
     providers=["CPUExecutionProvider"],
 )
-face_app.prepare(ctx_id=-1, det_size=(640, 640))
+face_app.prepare(ctx_id=-1, det_size=(DET_SIZE, DET_SIZE))
 
 app = FastAPI(title="Examora ML", docs_url=None, redoc_url=None)
 
@@ -72,7 +76,7 @@ class AnalyzeIn(ImageIn):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "model": "buffalo_l", "threshold": MATCH_THRESHOLD}
+    return {"status": "ok", "model": MODEL_NAME, "threshold": MATCH_THRESHOLD}
 
 
 @app.post("/v1/embed", dependencies=[Depends(require_token)])
