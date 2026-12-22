@@ -22,3 +22,6 @@ python-service/models/
 .idea/
 .DS_Store
 docker-compose.override.yml
+
+# Vercel CLI link
+.vercel
