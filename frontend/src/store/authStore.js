@@ -1,61 +1,63 @@
 import { create } from 'zustand';
 import { authAPI } from '../api/services.js';
+import { errorMessage } from '../api/client.js';
 
-export const useAuthStore = create((set, get) => ({
+const saveSession = (set, { token, user }) => {
+  localStorage.setItem('token', token);
+  set({ user, token, error: null, loading: false });
+};
+
+export const useAuthStore = create((set) => ({
   user: null,
-  token: localStorage.getItem('token') || null,
+  token: localStorage.getItem('token'),
+  // 'ready' once we know whether the stored token is valid, so routes don't redirect too early.
+  status: localStorage.getItem('token') ? 'checking' : 'ready',
   loading: false,
   error: null,
-
-  register: async (name, email, password) => {
-    set({ loading: true, error: null });
-    try {
-      const { data } = await authAPI.register(name, email, password);
-      localStorage.setItem('token', data.token);
-      set({ user: data.user, token: data.token, loading: false });
-      return true;
-    } catch (err) {
-      set({ error: err.response?.data?.message || 'Registration failed', loading: false });
-      return false;
-    }
-  },
 
   login: async (email, password) => {
     set({ loading: true, error: null });
     try {
       const { data } = await authAPI.login(email, password);
-      localStorage.setItem('token', data.token);
-      set({ user: data.user, token: data.token, loading: false });
-      return true;
+      saveSession(set, data);
+      return data.user;
     } catch (err) {
-      set({ error: err.response?.data?.message || 'Login failed', loading: false });
-      return false;
+      set({ loading: false, error: err.response?.status === 429 ? 'Too many attempts. Wait a few minutes and try again.' : errorMessage(err) });
+      return null;
     }
   },
 
-  logout: () => {
-    localStorage.removeItem('token');
-    set({ user: null, token: null });
+  register: async (name, email, password) => {
+    set({ loading: true, error: null });
+    try {
+      const { data } = await authAPI.register(name, email, password);
+      saveSession(set, data);
+      return data.user;
+    } catch (err) {
+      set({ loading: false, error: errorMessage(err) });
+      return null;
+    }
   },
 
   fetchMe: async () => {
     try {
       const { data } = await authAPI.getMe();
-      set({ user: data.user });
-    } catch (err) {
-      console.error('Failed to fetch user:', err);
+      set({ user: data.user, status: 'ready' });
+    } catch {
+      localStorage.removeItem('token');
+      set({ user: null, token: null, status: 'ready' });
     }
   },
 
-registerFace: async (frameBase64) => {
-  try {
-    await authAPI.registerFace(frameBase64);
-    set(state => ({
-      user: { ...state.user, faceDescriptor: true, faceRegisteredAt: new Date() }
-    }));
-    return true;
-  } catch (err) {
-    throw err;
-  }
-},
+  markFaceRegistered: () => set((s) => ({ user: { ...s.user, faceRegisteredAt: new Date().toISOString() } })),
+
+  clearError: () => set({ error: null }),
+
+  logout: () => {
+    localStorage.removeItem('token');
+    set({ user: null, token: null });
+  },
 }));
+
+export const homePath = (user) =>
+  user?.role === 'admin' ? '/admin' : user?.faceRegisteredAt ? '/student' : '/student/enroll';

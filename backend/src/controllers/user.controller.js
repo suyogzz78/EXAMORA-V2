@@ -16,7 +16,7 @@ export const updateProfile = async (req, res, next) => {
     const { name, email } = req.body;
     const user = await User.findByIdAndUpdate(
       req.user._id,
-      { name, email },
+      Object.fromEntries(Object.entries({ name, email }).filter(([, v]) => v !== undefined)),
       { new: true, runValidators: true }
     );
     res.json({ user });
@@ -30,22 +30,25 @@ export const getFaceStatus = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
     
-    // Check both possible field names
-    const hasFaceDescriptor = !!(user.faceDescriptor || 
-                                 (user.faceDescriptors && user.faceDescriptors.length > 0));
-    
-    console.log('Face status check for:', user.email);
-    console.log('faceDescriptor exists:', !!user.faceDescriptor);
-    console.log('faceDescriptors exists:', !!(user.faceDescriptors && user.faceDescriptors.length > 0));
-    console.log('Result - faceRegistered:', hasFaceDescriptor);
-    
+    const hasFaceDescriptor = user.faceDescriptors?.length > 0;
+
     res.json({
       faceRegistered: hasFaceDescriptor,
       faceRegisteredAt: user.faceRegisteredAt,
       faceImageUrl: user.faceImageUrl,
     });
   } catch (err) {
-    console.error('Get face status error:', err);
+    next(err);
+  }
+};
+
+// DELETE /api/users/:id/face (admin) — lets a student re-enroll.
+export const resetFace = async (req, res, next) => {
+  try {
+    const user = await User.findByIdAndUpdate(req.params.id, { faceDescriptors: [], faceRegisteredAt: null });
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    res.json({ message: 'Face registration reset' });
+  } catch (err) {
     next(err);
   }
 };

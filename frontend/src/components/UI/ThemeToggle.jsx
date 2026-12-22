@@ -1,49 +1,25 @@
-import { Sun, Moon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from 'react';
+import { Moon, Sun } from 'lucide-react';
 
-export default function ThemeToggle() {
-  const [isDark, setIsDark] = useState(false);
-
-  useEffect(() => {
-    const savedTheme = localStorage.getItem('theme');
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    
-    const shouldBeDark = savedTheme === 'dark' || (savedTheme === null && prefersDark);
-    
-    if (shouldBeDark) {
-      document.documentElement.classList.add('dark');
-      setIsDark(true);
-    } else {
-      document.documentElement.classList.remove('dark');
-      setIsDark(false);
-    }
-  }, []);
+export default function ThemeToggle({ className = '' }) {
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
 
   const toggle = () => {
-    const html = document.documentElement;
-    const isDarkNow = html.classList.contains('dark');
-    
-    if (isDarkNow) {
-      html.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-      setIsDark(false);
-    } else {
-      html.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-      setIsDark(true);
-    }
-  }
+    const next = !dark;
+    document.documentElement.classList.toggle('dark', next);
+    try {
+      localStorage.setItem('theme', next ? 'dark' : 'light');
+    } catch {}
+    setDark(next);
+  };
 
   return (
     <button
       onClick={toggle}
-      className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700
-                 flex items-center justify-center transition-all
-                 duration-300 hover:scale-105 active:scale-95"
-      aria-label="Toggle theme"
+      className={`inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-sunken hover:text-ink ${className}`}
+      aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
     >
-      <Sun className="block dark:hidden w-5 h-5 text-slate-900" />
-      <Moon className="hidden dark:block w-5 h-5 text-white" />
+      {dark ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
     </button>
-  )
+  );
 }

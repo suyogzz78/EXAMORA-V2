@@ -1,223 +1,138 @@
-import { useNavigate } from "react-router-dom";
-import { useAuthStore } from "../store/authStore";
+import { Camera, CheckCircle2, Eye, Maximize, Mic, ScanFace, ShieldCheck } from 'lucide-react';
+import Logo from '../components/ui/Logo.jsx';
+import ThemeToggle from '../components/ui/ThemeToggle.jsx';
+import Button from '../components/ui/Button.jsx';
+import Badge from '../components/ui/Badge.jsx';
+import ProctorSeal from '../components/proctoring/ProctorSeal.jsx';
+import { homePath, useAuthStore } from '../store/authStore.js';
 
-import {
-  Eye,
-  Shield,
-  Rocket,
-  ArrowRight,
-  Camera,
-  Activity,
-  Database,
-} from "lucide-react";
+const STEPS = [
+  {
+    icon: ScanFace,
+    title: 'Register your face once',
+    body: 'Students turn their head left and right in front of the camera. This proves a live person is there, not a photo.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Verify, then start',
+    body: 'Before each exam the same short check confirms it is the registered student. The exam opens in fullscreen.',
+  },
+  {
+    icon: Eye,
+    title: 'Review what was flagged',
+    body: 'Camera, microphone and browser events are scored as they happen. Instructors watch live and review flagged sessions afterwards.',
+  },
+];
+
+// A static, honest preview of the exam room built from the real components.
+function ExamPreview() {
+  const checks = [
+    { icon: ScanFace, label: 'Identity', value: 'Matched', tone: 'ok' },
+    { icon: Camera, label: 'Faces in view', value: '1', tone: 'ok' },
+    { icon: Mic, label: 'Audio', value: 'Quiet', tone: 'ok' },
+    { icon: Maximize, label: 'Fullscreen', value: 'On', tone: 'ok' },
+  ];
+  return (
+    <div className="panel overflow-hidden shadow-xl shadow-brand/5" aria-hidden="true">
+      <div className="flex items-center justify-between border-b border-line px-5 py-3">
+        <span className="text-sm font-semibold">Data Structures — Midterm</span>
+        <span className="rounded-md bg-sunken px-2 py-1 text-sm font-bold tabular-nums">42:18</span>
+      </div>
+      <div className="grid sm:grid-cols-[1fr_200px]">
+        <div className="space-y-4 p-5">
+          <p className="text-xs font-medium text-muted">Question 4 of 20, worth 5 points</p>
+          <p className="font-semibold">Which structure gives O(1) average lookup by key?</p>
+          {['Binary search tree', 'Hash table', 'Linked list', 'Min-heap'].map((o, i) => (
+            <div key={o} className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm ${i === 1 ? 'border-brand bg-brand/5 font-semibold' : 'border-line'}`}>
+              <span className={`h-4 w-4 rounded-full border-2 ${i === 1 ? 'border-brand bg-brand' : 'border-line'}`} />
+              {o}
+            </div>
+          ))}
+        </div>
+        <div className="border-t border-line bg-sunken/50 p-5 sm:border-l sm:border-t-0">
+          <div className="flex justify-center">
+            <ProctorSeal score={3} />
+          </div>
+          <ul className="mt-5 space-y-2.5">
+            {checks.map(({ icon: Icon, label, value }) => (
+              <li key={label} className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-2 text-muted"><Icon className="h-3.5 w-3.5" />{label}</span>
+                <span className="font-semibold text-ok">{value}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function Landing() {
-  const navigate = useNavigate();
-  const { user } = useAuthStore();
-
-  const features = [
-    {
-      icon: Camera,
-      title: "Face Recognition",
-      desc: "KNN-powered identity verification with 128-dim face descriptors",
-      iconColor: "text-indigo-400",
-    },
-    {
-      icon: Shield,
-      title: "Secure and Private",
-      desc: "End-to-end encrypted sessions with bank-grade security",
-      iconColor: "text-blue-400",
-    },
-    {
-      icon: Activity,
-      title: "Real-Time Detection",
-      desc: "Instant alerts for head pose, gaze, and gadget detection",
-      iconColor: "text-emerald-400",
-    },
-    {
-      icon: Database,
-      title: "Detailed Analytics",
-      desc: "Complete exam reports with violation timeline and insights",
-      iconColor: "text-purple-400",
-    },
-  ];
-
-  const stats = [
-    { value: "99.9%", label: "Detection Accuracy" },
-    { value: "Less than 1s", label: "Real-time Response" },
-    { value: "24/7", label: "Monitoring" },
-  ];
-
-  const trustItems = [
-    "University of Tech",
-    "Global Learning",
-    "EduPro Academy",
-    "SkillBridge",
-  ];
+  const user = useAuthStore((s) => s.user);
 
   return (
-    <div className="min-h-screen bg-[#0a0a0f]">
-      {/* Gradient orbs */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-20 left-10 w-96 h-96 bg-indigo-600 rounded-full mix-blend-screen filter blur-3xl opacity-10" />
-        <div className="absolute bottom-20 right-10 w-96 h-96 bg-blue-600 rounded-full mix-blend-screen filter blur-3xl opacity-10" />
-      </div>
-
-      {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-6 py-5 max-w-7xl mx-auto">
-        <div
-          className="flex items-center gap-3 cursor-pointer group"
-          onClick={() => navigate("/")}
-        >
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 flex items-center justify-center shadow-lg shadow-indigo-500/20 group-hover:scale-105 transition-transform">
-            <Eye className="w-5 h-5 text-white" />
-          </div>
-          <h1 className="text-2xl font-bold text-white tracking-tight">
-            Examora
-          </h1>
-        </div>
-
-        <div className="flex gap-3">
+    <div className="min-h-screen">
+      <header className="mx-auto flex max-w-6xl items-center justify-between px-4 py-5 sm:px-8">
+        <Logo />
+        <nav className="flex items-center gap-2" aria-label="Account">
+          <ThemeToggle />
           {user ? (
-            <button
-              onClick={() =>
-                navigate(
-                  user.role === "admin" ? "/admin/dashboard" : "/student/dashboard"
-                )
-              }
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 text-white font-semibold hover:shadow-lg hover:shadow-indigo-500/30 transition-all"
-            >
-              Dashboard
-            </button>
+            <Button to={homePath(user)}>Open dashboard</Button>
           ) : (
             <>
-              <button
-                onClick={() => navigate("/login")}
-                className="px-5 py-2.5 rounded-xl text-gray-400 font-semibold hover:text-white hover:bg-white/5 transition-all"
-              >
-                Sign In
-              </button>
-              <button
-                onClick={() => navigate("/register")}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 text-white font-semibold hover:shadow-lg hover:shadow-indigo-500/30 transition-all"
-              >
-                Get Started
-              </button>
+              <Button to="/login" variant="ghost">Sign in</Button>
+              <Button to="/register" className="hidden sm:inline-flex">Create account</Button>
             </>
           )}
-        </div>
+        </nav>
       </header>
 
-      {/* Hero Section */}
-      <main className="relative z-10 px-6 py-20 max-w-7xl mx-auto">
-        <div className="text-center max-w-4xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-indigo-500/10 border border-indigo-500/20 mb-6">
-            <Rocket className="w-4 h-4 text-indigo-400" />
-            <span className="text-sm text-indigo-300 font-medium">
-              AI-Powered Proctoring Platform
-            </span>
-          </div>
-
-          <h1 className="text-5xl md:text-7xl font-bold mb-6 tracking-tight">
-            <span className="bg-gradient-to-r from-white via-gray-200 to-gray-300 bg-clip-text text-transparent">
-              Secure Online Exams
-            </span>
-            <br />
-            <span className="text-3xl md:text-5xl text-indigo-400 mt-3 block">
-              with AI Proctoring
-            </span>
-          </h1>
-
-          <p className="text-lg md:text-xl text-gray-400 max-w-2xl mx-auto mb-10">
-            Advanced KNN face verification technology that detects cheating
-            instantly. Fair, secure, and accessible for students worldwide.
-          </p>
-
-          {!user && (
-            <div className="flex flex-col sm:flex-row gap-4 justify-center">
-              <button
-                onClick={() => navigate("/register")}
-                className="px-8 py-3.5 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 text-white font-semibold text-lg hover:shadow-xl hover:shadow-indigo-500/30 transition-all flex items-center justify-center gap-2 group"
-              >
-                Get Started Free
-                <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-              </button>
-              <button
-                onClick={() => navigate("/login")}
-                className="px-8 py-3.5 rounded-xl bg-[#1a1a1f] border border-gray-800 text-white font-semibold text-lg hover:bg-[#22222a] transition-all"
-              >
-                Sign In
-              </button>
+      <main>
+        <section className="mx-auto grid max-w-6xl items-center gap-12 px-4 pb-20 pt-10 sm:px-8 lg:grid-cols-[1fr_1.05fr] lg:pt-16">
+          <div>
+            <Badge tone="ok" dot>Proctored online exams</Badge>
+            <h1 className="mt-5 text-4xl font-extrabold leading-[1.08] sm:text-5xl">
+              Hold exams online with the same integrity as the exam hall.
+            </h1>
+            <p className="mt-5 max-w-xl text-lg text-muted">
+              Examora checks who is sitting the exam, keeps it in fullscreen, and watches the camera, microphone and
+              browser throughout. You get a clear record of anything that needs a second look.
+            </p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <Button to={user ? homePath(user) : '/register'} size="lg">{user ? 'Open dashboard' : 'Create a student account'}</Button>
+              {!user && <Button to="/login" size="lg" variant="secondary">Sign in</Button>}
             </div>
-          )}
-
-          {/* Stats */}
-          <div className="flex flex-wrap justify-center gap-8 md:gap-12 mt-16">
-            {stats.map((stat, idx) => (
-              <div key={idx} className="text-center">
-                <p className="text-3xl md:text-4xl font-bold text-white">
-                  {stat.value}
-                </p>
-                <p className="text-sm text-gray-500 mt-1">{stat.label}</p>
-              </div>
-            ))}
+            <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted">
+              {['Live identity checks', 'Fullscreen and tab monitoring', 'Audio monitoring'].map((t) => (
+                <li key={t} className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-ok" aria-hidden="true" />{t}</li>
+              ))}
+            </ul>
           </div>
-        </div>
+          <ExamPreview />
+        </section>
 
-        {/* Features Grid */}
-        <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6 mt-28">
-          {features.map((feature, idx) => {
-            const Icon = feature.icon;
-            return (
-              <div
-                key={idx}
-                className="group p-6 rounded-2xl bg-[#111115] border border-gray-800 hover:border-indigo-500/50 transition-all duration-300 hover:-translate-y-1"
-              >
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-indigo-500/20 to-blue-600/10 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform">
-                  <Icon className={`w-6 h-6 ${feature.iconColor}`} />
-                </div>
-                <h3 className="font-semibold text-lg text-white mb-2">
-                  {feature.title}
-                </h3>
-                <p className="text-sm text-gray-500 leading-relaxed">
-                  {feature.desc}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Trust Section */}
-        <div className="mt-28 text-center">
-          <p className="text-sm text-gray-500 uppercase tracking-wider mb-8">
-            Trusted by institutions worldwide
-          </p>
-          <div className="flex flex-wrap justify-center gap-8 md:gap-12 opacity-50">
-            {trustItems.map((item, idx) => (
-              <span key={idx} className="text-gray-400 text-lg font-light">
-                {item}
-              </span>
-            ))}
+        <section className="border-t border-line bg-surface">
+          <div className="mx-auto max-w-6xl px-4 py-16 sm:px-8">
+            <h2 className="text-2xl font-extrabold">How an exam runs</h2>
+            <ol className="mt-8 grid gap-8 md:grid-cols-3">
+              {STEPS.map(({ icon: Icon, title, body }, i) => (
+                <li key={title} className="relative">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full border-2 border-brand text-sm font-extrabold text-brand">{i + 1}</span>
+                    <Icon className="h-5 w-5 text-muted" aria-hidden="true" />
+                  </div>
+                  <h3 className="mt-4 font-bold">{title}</h3>
+                  <p className="mt-2 text-sm text-muted">{body}</p>
+                </li>
+              ))}
+            </ol>
           </div>
-        </div>
+        </section>
       </main>
 
-      {/* Footer */}
-      <footer className="relative z-10 border-t border-gray-800 py-8 mt-16">
-        <div className="max-w-7xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-4 text-sm text-gray-600">
-          <p>© 2024 Examora. All rights reserved.</p>
-          <div className="flex gap-6">
-            <a href="#" className="hover:text-gray-300 transition-colors">
-              Privacy Policy
-            </a>
-            <a href="#" className="hover:text-gray-300 transition-colors">
-              Terms of Service
-            </a>
-            <a href="#" className="hover:text-gray-300 transition-colors">
-              Contact
-            </a>
-          </div>
-        </div>
+      <footer className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-8 text-sm text-muted sm:flex-row sm:justify-between sm:px-8">
+        <span>Examora</span>
+        <span>Camera and microphone are only used while an exam is open.</span>
       </footer>
     </div>
   );

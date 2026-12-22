@@ -1,30 +1,24 @@
-# Python virtual environment
-python-service/cheat/
-python-service/venv/
-python-service/env/
-python-service/__pycache__/
-python-service/*.pyc
+# Secrets
+.env
+.env.*
+!.env.example
 
-# Python models (regenerate from code)
+# Dependencies / builds
+node_modules/
+dist/
+
+# Python
+python-service/cheat/
+venv/
+.venv/
+__pycache__/
+*.py[cod]
 python-service/models/
 *.pkl
 
-# Large binary files
-*.dll
-*.pyd
-*.dat
-*.so
-*.lib
-
-# Python cache
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-
-# IDE
+# Logs / IDE / OS
+*.log
 .vscode/
 .idea/
-*.swp
-*.swo
+.DS_Store
+docker-compose.override.yml

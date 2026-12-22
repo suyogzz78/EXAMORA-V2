@@ -1,464 +1,531 @@
-import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { useAuthStore } from '../../store/authStore';
-import { sessionAPI, proctoringAPI } from '../../api/services';
-import { AlertTriangle, Camera, Shield, Eye, Monitor } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import clsx from 'clsx';
+import { AlertTriangle, Camera, CheckCircle2, ChevronLeft, ChevronRight, Maximize, Mic, Send } from 'lucide-react';
+import Button from '../../components/ui/Button.jsx';
+import Modal from '../../components/ui/Modal.jsx';
+import { LogoMark } from '../../components/ui/Logo.jsx';
+import { PageLoader } from '../../components/ui/Spinner.jsx';
+import GuidedCapture from '../../components/proctoring/GuidedCapture.jsx';
+import ProctorPanel from '../../components/proctoring/ProctorPanel.jsx';
+import useWebcam from '../../hooks/useWebcam.js';
+import AudioMonitor from '../../lib/AudioMonitor.js';
+import { examAPI, proctoringAPI, sessionAPI } from '../../api/services.js';
+import { errorMessage } from '../../api/client.js';
+import { toast } from '../../store/toastStore.js';
+import { formatClock, violationLabel } from '../../lib/format.js';
 
-// Load face-api dynamically
-let faceapi;
-const loadFaceApi = async () => {
-  if (!faceapi) {
-    faceapi = await import('face-api.js');
+const VERIFY_EVERY_MS = 5000;
+const AUTOSAVE_DELAY_MS = 1200;
+const START_POSES = ['straight', 'left', 'right'];
+const fullscreenSupported = typeof document !== 'undefined' && document.fullscreenEnabled;
+const isFullscreen = () => Boolean(document.fullscreenElement);
+
+function SetupCheck({ done, icon: Icon, title, children }) {
+  return (
+    <li className={clsx('flex items-start gap-3 rounded-lg border p-4', done ? 'border-ok/40 bg-ok/5' : 'border-line')}>
+      {done ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-ok" aria-hidden="true" /> : <Icon className="mt-0.5 h-5 w-5 shrink-0 text-muted" aria-hidden="true" />}
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold">{title}<span className="sr-only">{done ? ' — done' : ' — not done'}</span></p>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+function QuestionBody({ question, value, onChange, onBlur }) {
+  if (question.type === 'multiple-choice') {
+    return (
+      <fieldset>
+        <legend className="sr-only">Choose one answer</legend>
+        <div className="space-y-2">
+          {question.options?.map((opt) => {
+            const checked = value === String(opt.id);
+            return (
+              <label
+                key={opt.id}
+                className={clsx(
+                  'flex cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm transition-colors focus-within:ring-2 focus-within:ring-brand',
+                  checked ? 'border-brand bg-brand/5 font-semibold' : 'border-line hover:bg-sunken'
+                )}
+              >
+                <input
+                  type="radio"
+                  name={`q-${question._id}`}
+                  value={opt.id}
+                  checked={checked}
+                  onChange={() => onChange(String(opt.id), true)}
+                  className="h-4 w-4 accent-[rgb(var(--brand))]"
+                />
+                {opt.text}
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+    );
   }
-  return faceapi;
-};
+  const coding = question.type === 'coding';
+  return (
+    <div>
+      {coding && question.testCases?.length > 0 && (
+        <div className="mb-4 overflow-x-auto rounded-lg border border-line">
+          <table className="w-full text-left text-sm">
+            <caption className="sr-only">Example test cases</caption>
+            <thead className="bg-sunken text-muted">
+              <tr><th scope="col" className="px-3 py-2 font-medium">Input</th><th scope="col" className="px-3 py-2 font-medium">Expected output</th></tr>
+            </thead>
+            <tbody className="divide-y divide-line font-mono text-xs">
+              {question.testCases.map((tc, i) => (
+                <tr key={tc._id || i}><td className="whitespace-pre px-3 py-2">{tc.input}</td><td className="whitespace-pre px-3 py-2">{tc.output}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <label htmlFor={`answer-${question._id}`} className="label">{coding ? 'Your code' : 'Your answer'}</label>
+      <textarea
+        id={`answer-${question._id}`}
+        value={value}
+        onChange={(e) => onChange(e.target.value, false)}
+        onBlur={onBlur}
+        spellCheck={!coding}
+        className={clsx('field min-h-[260px] resize-y leading-relaxed', coding && 'font-mono text-[13px]')}
+        placeholder={coding ? '// Write your solution here' : 'Type your answer here'}
+      />
+    </div>
+  );
+}
 
 export default function ExamRoom() {
-  const { sessionId } = useParams();
+  const { examId } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuthStore();
-  const [session, setSession] = useState(null);
+  const cam = useWebcam();
+
   const [exam, setExam] = useState(null);
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [loadError, setLoadError] = useState(null);
+  const [session, setSession] = useState(null);
+  const [micReady, setMicReady] = useState(false);
+  const [micError, setMicError] = useState(null);
+  const [fullscreen, setFullscreen] = useState(isFullscreen());
+
   const [answers, setAnswers] = useState({});
-  const [timeLeft, setTimeLeft] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [saveState, setSaveState] = useState({}); // questionId -> saving | saved | error
+  const [current, setCurrent] = useState(0);
+  const [remaining, setRemaining] = useState(null);
+  const [status, setStatus] = useState({});
+  const [alert, setAlert] = useState(null);
+  const [audioActive, setAudioActive] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [modelsLoaded, setModelsLoaded] = useState(false);
-  const [proctoringStatus, setProctoringStatus] = useState({
-    faceDetected: false,
-    faceVerified: false,
-    headStable: true,
-    gazeNormal: true,
-    violations: 0
-  });
-  const [showAlert, setShowAlert] = useState(null);
-  
-  const videoRef = useRef(null);
-  const streamRef = useRef(null);
-  const timerRef = useRef(null);
-  const proctoringIntervalRef = useRef(null);
 
-  // Capture current video frame as base64 for Python analysis
-  const captureFrameAsBase64 = () => {
-    if (!videoRef.current || !videoRef.current.videoWidth) return null;
-    
-    const canvas = document.createElement('canvas');
-    canvas.width = videoRef.current.videoWidth;
-    canvas.height = videoRef.current.videoHeight;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.5); // Compressed to 50% quality
-  };
+  const audioRef = useRef(null);
+  const sessionIdRef = useRef(null);
+  const timers = useRef({}); // pending autosaves by questionId
+  const answersRef = useRef({});
+  const finishingRef = useRef(false);
+  answersRef.current = answers;
 
-  // Load face-api models
+  // ---------- Load exam ----------
   useEffect(() => {
-    const initFaceApi = async () => {
-      try {
-        const faceapiModule = await loadFaceApi();
-        const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
-        
-        await Promise.all([
-          faceapiModule.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
-          faceapiModule.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-          faceapiModule.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
-        ]);
-        
-        console.log('✅ Face-api models loaded');
-        setModelsLoaded(true);
-        startCamera();
-      } catch (err) {
-        console.error('Failed to load face-api:', err);
-      }
+    examAPI
+      .getById(examId)
+      .then(({ data }) => setExam(data.exam))
+      .catch((err) => setLoadError(errorMessage(err, 'This exam could not be loaded.')));
+  }, [examId]);
+
+  // ---------- Fullscreen tracking + teardown ----------
+  useEffect(() => {
+    const onChange = () => {
+      const on = isFullscreen();
+      setFullscreen(on);
+      if (!on && sessionIdRef.current && !finishingRef.current) reportEvent('fullscreen_exit');
     };
-    
-    initFaceApi();
-    
+    document.addEventListener('fullscreenchange', onChange);
     return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop());
-      }
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (proctoringIntervalRef.current) clearInterval(proctoringIntervalRef.current);
+      document.removeEventListener('fullscreenchange', onChange);
+      audioRef.current?.stop();
+      Object.values(timers.current).forEach(clearTimeout);
+      if (isFullscreen()) document.exitFullscreen().catch(() => {});
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const startCamera = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { width: 640, height: 480, facingMode: 'user' } 
-      });
-      
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        streamRef.current = stream;
-        await videoRef.current.play();
-        console.log('✅ Camera started');
-      }
-    } catch (err) {
-      console.error('Camera error:', err);
+  const applyStatus = (data) =>
+    setStatus((s) => ({ ...s, totalScore: data.totalScore ?? data.violationScore ?? s.totalScore, flagged: data.flagged ?? s.flagged }));
+
+  const showAlert = (message) => {
+    setAlert({ message, at: Date.now() });
+  };
+
+  const reportEvent = useCallback((type) => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    showAlert(`${violationLabel(type)}. This has been recorded.`);
+    proctoringAPI.event(id, type).then(({ data }) => applyStatus(data)).catch(() => {});
+  }, []);
+
+  // ---------- Setup actions ----------
+  const enableMic = async () => {
+    setMicError(null);
+    const monitor = new AudioMonitor();
+    monitor.on('Violation', (v) => {
+      const id = sessionIdRef.current;
+      if (!id || finishingRef.current) return;
+      proctoringAPI
+        .audioViolation(id, { type: v.type, severity: v.severity, message: v.message, level: v.level, duration: v.duration })
+        .then(({ data }) => {
+          applyStatus(data);
+          showAlert(`${violationLabel(v.type)}. Keep the room quiet during the exam.`);
+        })
+        .catch(() => {}); // 429 = already reported recently
+    });
+    monitor.on('AudioLevel', ({ average }) => setAudioActive(average > monitor.config.speechThreshold));
+    if (await monitor.start()) {
+      audioRef.current = monitor;
+      setMicReady(true);
+    } else {
+      setMicError('Microphone access was blocked. Allow it in your browser settings and try again.');
     }
   };
 
-  // Load session data
-  useEffect(() => {
-    const loadSession = async () => {
+  const enterFullscreen = () => document.documentElement.requestFullscreen?.().catch(() => {});
+
+  const startSession = useCallback(
+    async (frames) => {
       try {
-        const res = await sessionAPI.getById(sessionId);
-        const sessionData = res.data.session;
-        setSession(sessionData);
-        setExam(sessionData.exam);
-        
-        const savedAnswers = {};
-        if (sessionData.answers) {
-          sessionData.answers.forEach(ans => {
-            if (ans.questionId) savedAnswers[ans.questionId] = ans.answer;
-          });
-        }
-        setAnswers(savedAnswers);
-        
-        if (sessionData.startedAt && sessionData.exam?.duration) {
-          const started = new Date(sessionData.startedAt);
-          const now = new Date();
-          const elapsed = Math.floor((now - started) / 1000);
-          const remaining = Math.max(0, (sessionData.exam.duration * 60) - elapsed);
-          setTimeLeft(remaining);
-          
-          timerRef.current = setInterval(() => {
-            setTimeLeft(prev => {
-              if (prev <= 1) {
-                clearInterval(timerRef.current);
-                handleSubmitExam();
-                return 0;
-              }
-              return prev - 1;
-            });
-          }, 1000);
-        }
-        
-        setLoading(false);
+        const { data } = await sessionAPI.start(examId, frames);
+        const s = data.session;
+        sessionIdRef.current = s._id;
+        setAnswers(Object.fromEntries((s.answers || []).map((a) => [String(a.questionId), a.answer || ''])));
+        setStatus({ totalScore: s.violationScore || 0, flagged: s.status === 'flagged' });
+        setSession(s);
       } catch (err) {
-        console.error('Failed to load session:', err);
-        navigate('/student/dashboard');
+        throw new Error(errorMessage(err, 'We could not verify your identity. Try again.'));
       }
-    };
-    
-    if (sessionId) loadSession();
-  }, [sessionId]);
+    },
+    [examId]
+  );
 
-  // Proctoring check function with Python integration
-  const performProctoringCheck = async () => {
-    if (!modelsLoaded || !videoRef.current) return;
-    
+  // ---------- Saving answers ----------
+  const saveAnswer = useCallback(async (questionId, value) => {
+    clearTimeout(timers.current[questionId]);
+    delete timers.current[questionId];
+    setSaveState((s) => ({ ...s, [questionId]: 'saving' }));
     try {
-      const faceapiModule = await loadFaceApi();
-      
-      // Capture frame for Python analysis
-      const frameImage = captureFrameAsBase64();
-      
-      // Detect face with descriptor
-      const detection = await faceapiModule
-        .detectSingleFace(videoRef.current, new faceapiModule.SsdMobilenetv1Options())
-        .withFaceLandmarks()
-        .withFaceDescriptor();
-      
-      const hasFace = !!detection;
-      let faceDescriptor = null;
-      let headYaw = 0, headPitch = 0;
-      
-      if (detection) {
-        faceDescriptor = Array.from(detection.descriptor);
-        
-        // Calculate head pose from landmarks
-        const landmarks = detection.landmarks;
-        const nose = landmarks.getNose();
-        const jawOutline = landmarks.getJawOutline();
-        
-        if (nose.length > 0 && jawOutline.length > 0) {
-          const noseX = nose[0].x;
-          const leftJaw = jawOutline[0].x;
-          const rightJaw = jawOutline[jawOutline.length - 1].x;
-          headYaw = ((noseX - ((leftJaw + rightJaw) / 2)) / (rightJaw - leftJaw)) * 60;
-          headPitch = ((nose[0].y - (landmarks.getLeftEye()[0]?.y || 0)) / 50) * 30;
+      await sessionAPI.submitAnswer(sessionIdRef.current, questionId, value);
+      setSaveState((s) => ({ ...s, [questionId]: 'saved' }));
+    } catch (err) {
+      setSaveState((s) => ({ ...s, [questionId]: 'error' }));
+      if (err.response?.status === 409) finish(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const flushSaves = () =>
+    Promise.all(Object.keys(timers.current).map((qid) => saveAnswer(qid, answersRef.current[qid] ?? '')));
+
+  const changeAnswer = (questionId, value, immediate) => {
+    setAnswers((a) => ({ ...a, [questionId]: value }));
+    clearTimeout(timers.current[questionId]);
+    if (immediate) return saveAnswer(questionId, value);
+    setSaveState((s) => ({ ...s, [questionId]: 'pending' }));
+    timers.current[questionId] = setTimeout(() => saveAnswer(questionId, value), AUTOSAVE_DELAY_MS);
+  };
+
+  // ---------- Submit ----------
+  const finish = useCallback(
+    async (timeUp = false) => {
+      if (finishingRef.current) return;
+      finishingRef.current = true;
+      setSubmitting(true);
+      if (!timeUp) await flushSaves();
+      try {
+        await sessionAPI.complete(sessionIdRef.current);
+        toast('success', timeUp ? 'Time is up. Your exam was submitted' : 'Exam submitted', 'Your answers have been saved.');
+      } catch (err) {
+        // Already submitted (e.g. auto-submitted on the server) is fine; anything else is surfaced.
+        if (err.response?.status !== 404) {
+          finishingRef.current = false;
+          setSubmitting(false);
+          toast('error', 'Submission failed', errorMessage(err));
+          return;
         }
-        
-        console.log(`📊 Face detected - Head Yaw: ${headYaw.toFixed(1)}°, Pitch: ${headPitch.toFixed(1)}°`);
       }
-      
-      // Check conditions
-      const isHeadStable = Math.abs(headYaw) < 30 && Math.abs(headPitch) < 25;
-      const faceCount = hasFace ? 1 : 0;
-      
-      // Update UI status
-      setProctoringStatus(prev => ({
-        ...prev,
-        faceDetected: hasFace,
-        headStable: isHeadStable,
-      }));
-      
-      // Send to backend with frame image for Python analysis
-      const result = await proctoringAPI.verify(
-        faceDescriptor,                                      // liveDescriptor
-        { yaw: headYaw, pitch: headPitch, roll: 0 },        // headPose
-        { x: 0, y: 0 },                                     // gazeAngle
-        faceCount,                                          // faceCount
-        sessionId,                                          // sessionId
-        frameImage                                          // frameImage for Python
-      );
-      
-      console.log('📥 Proctoring result:', result.data);
-      
-      if (result.data.violations > 0) {
-        setProctoringStatus(prev => ({ ...prev, violations: result.data.violations }));
-        setShowAlert({
-          message: `⚠️ ${result.data.violationTypes?.join(', ') || 'Proctoring violation'}`,
-          timestamp: Date.now()
-        });
-        setTimeout(() => setShowAlert(null), 5000);
-      }
-      
-    } catch (err) {
-      console.error('Proctoring check failed:', err);
-    }
-  };
+      audioRef.current?.stop();
+      if (isFullscreen()) await document.exitFullscreen().catch(() => {});
+      navigate('/student', { replace: true });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navigate]
+  );
 
-  // Start periodic proctoring checks
+  // ---------- Exam-time effects ----------
   useEffect(() => {
-    if (!modelsLoaded || !sessionId) return;
-    
-    console.log('Starting proctoring system...');
-    
-    // Run immediately after 2 seconds
-    setTimeout(performProctoringCheck, 2000);
-    
-    // Then every 3 seconds (more frequent for better detection)
-    proctoringIntervalRef.current = setInterval(performProctoringCheck, 3000);
-    
+    if (!session || !exam) return;
+    const endsAt = new Date(session.startedAt).getTime() + exam.duration * 60_000;
+    const tick = () => {
+      const left = Math.round((endsAt - Date.now()) / 1000);
+      setRemaining(left);
+      if (left <= 0) finish(true);
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [session, exam, finish]);
+
+  useEffect(() => {
+    if (!session) return;
+    let busy = false;
+    const check = async () => {
+      if (busy || finishingRef.current) return;
+      const frame = cam.capture();
+      if (!frame) return;
+      busy = true;
+      try {
+        const { data } = await proctoringAPI.verify(session._id, frame);
+        setStatus({ faceCount: data.faceCount, identityVerified: data.identityVerified, totalScore: data.totalScore, flagged: data.flagged });
+        if (data.violations?.length) showAlert(data.violations.map((v) => v.message || violationLabel(v.type)).join(' '));
+      } catch {
+        // Transient network errors: the next check retries.
+      } finally {
+        busy = false;
+      }
+    };
+    const t = setInterval(check, VERIFY_EVERY_MS);
+    check();
+    return () => clearInterval(t);
+    // cam.capture is stable
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    let blurTimer;
+    const onVisibility = () => document.hidden && reportEvent('tab_switch');
+    // A tab switch also blurs the window; only report blur when the page stayed visible.
+    const onBlur = () => {
+      blurTimer = setTimeout(() => !document.hidden && !finishingRef.current && reportEvent('window_focus_lost'), 300);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
     return () => {
-      if (proctoringIntervalRef.current) clearInterval(proctoringIntervalRef.current);
+      clearTimeout(blurTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [modelsLoaded, sessionId]);
+  }, [session, reportEvent]);
 
-  // Tab switch detection
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.hidden && sessionId) {
-        console.log('⚠️ Tab switch detected!');
-        proctoringAPI.logTabSwitch(sessionId);
-        setShowAlert({ message: '⚠️ Tab switch detected! Stay on exam tab.', timestamp: Date.now() });
-        setTimeout(() => setShowAlert(null), 5000);
-      }
-    };
-    
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [sessionId]);
+    if (!alert) return;
+    const t = setTimeout(() => setAlert(null), 6000);
+    return () => clearTimeout(t);
+  }, [alert]);
 
-  const handleSaveAnswer = async (questionId, answer) => {
-    if (!questionId) return;
-    try {
-      await sessionAPI.submitAnswer(sessionId, questionId, answer);
-      setAnswers(prev => ({ ...prev, [questionId]: answer }));
-    } catch (err) {
-      console.error('Failed to save answer:', err);
-    }
-  };
-
-  const handleSubmitExam = async () => {
-    if (submitting) return;
-    setSubmitting(true);
-    try {
-      await sessionAPI.complete(sessionId);
-      alert('Exam submitted successfully!');
-      navigate('/student/dashboard');
-    } catch (err) {
-      console.error('Failed to submit exam:', err);
-      alert('Error submitting exam.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  if (loading) {
+  // ---------- Render ----------
+  if (loadError) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900 flex items-center justify-center">
-        <div className="text-white">Loading exam...</div>
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center">
+        <p className="text-bad" role="alert">{loadError}</p>
+        <Button to="/student" variant="secondary">Back to my exams</Button>
+      </div>
+    );
+  }
+  if (!exam) return <PageLoader label="Loading exam" />;
+
+  const fullscreenOk = fullscreen || !fullscreenSupported;
+
+  if (!session) {
+    const ready = cam.status === 'ready' && micReady && fullscreenOk;
+    return (
+      <div className="min-h-screen">
+        <header className="flex items-center justify-between border-b border-line bg-surface px-4 py-3 sm:px-8">
+          <span className="flex items-center gap-2 font-bold"><LogoMark className="h-6 w-6" />{exam.title}</span>
+          <Button to="/student" variant="ghost" size="sm">Leave</Button>
+        </header>
+        <main className="mx-auto max-w-5xl px-4 py-8 sm:px-8">
+          <h1 className="text-2xl font-extrabold">Before you begin</h1>
+          <p className="mt-1 text-muted">
+            {exam.duration} minutes, {exam.questions?.length || 0} questions. The timer starts once your identity is confirmed.
+          </p>
+
+          <div className="mt-8 grid gap-8 lg:grid-cols-[320px_1fr]">
+            <div className="space-y-6">
+              <ol className="space-y-3" aria-label="Setup checklist">
+                <SetupCheck done={cam.status === 'ready'} icon={Camera} title="Camera">
+                  {cam.status === 'error' ? <p className="mt-1 text-sm text-bad">{cam.error}</p> : <p className="mt-1 text-sm text-muted">{cam.status === 'ready' ? 'Connected.' : 'Waiting for permission…'}</p>}
+                </SetupCheck>
+                <SetupCheck done={micReady} icon={Mic} title="Microphone">
+                  {micReady ? <p className="mt-1 text-sm text-muted">Listening for sound in the room.</p> : (
+                    <>
+                      {micError && <p className="mt-1 text-sm text-bad">{micError}</p>}
+                      <Button size="sm" variant="secondary" className="mt-2" onClick={enableMic}>Allow microphone</Button>
+                    </>
+                  )}
+                </SetupCheck>
+                <SetupCheck done={fullscreenOk} icon={Maximize} title="Fullscreen">
+                  {fullscreenOk ? (
+                    <p className="mt-1 text-sm text-muted">{fullscreenSupported ? 'On. Leaving fullscreen is recorded.' : 'Not supported on this device.'}</p>
+                  ) : (
+                    <Button size="sm" variant="secondary" className="mt-2" onClick={enterFullscreen}>Enter fullscreen</Button>
+                  )}
+                </SetupCheck>
+              </ol>
+
+              {(exam.generalInstructions || exam.proctoringRules?.length > 0) && (
+                <div className="panel p-5 text-sm">
+                  <h2 className="font-bold">Exam rules</h2>
+                  {exam.generalInstructions && <p className="mt-2 whitespace-pre-line text-muted">{exam.generalInstructions}</p>}
+                  <ul className="mt-3 list-disc space-y-1.5 pl-5 text-muted">
+                    {exam.proctoringRules?.map((r) => <li key={r}>{r}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <section aria-labelledby="verify-heading">
+              <h2 id="verify-heading" className="mb-3 font-bold">Confirm it's you</h2>
+              {ready ? (
+                <GuidedCapture cam={cam} poses={START_POSES} onComplete={startSession} submitLabel="Checking your identity" />
+              ) : (
+                <div className="flex aspect-[4/3] max-w-xl items-center justify-center rounded-xl border border-dashed border-line bg-sunken p-6 text-center text-sm text-muted">
+                  Finish the checklist to unlock the identity check.
+                </div>
+              )}
+            </section>
+          </div>
+        </main>
       </div>
     );
   }
 
-  const currentQuestion = exam?.questions?.[currentQuestionIndex];
-  const currentAnswer = currentQuestion?._id ? answers[currentQuestion._id] || '' : '';
-  const formatTime = (seconds) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
+  const questions = exam.questions || [];
+  const question = questions[current];
+  const qid = question && String(question._id);
+  const answeredCount = questions.filter((q) => (answers[q._id] ?? '') !== '').length;
+  const lowTime = remaining !== null && remaining <= 300;
+  const save = saveState[qid];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900">
-      {/* Proctoring Status Bar */}
-      <div className="fixed top-0 left-0 right-0 z-50 bg-slate-900/95 border-b border-slate-700 px-4 py-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs ${
-              proctoringStatus.faceDetected ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'
-            }`}>
-              <Shield className="w-3 h-3" />
-              <span>{proctoringStatus.faceDetected ? 'Face OK' : 'No Face'}</span>
-            </div>
-            
-            <div className={`flex items-center gap-1.5 px-2 py-1 rounded-full text-xs ${
-              proctoringStatus.headStable ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-400'
-            }`}>
-              <Monitor className="w-3 h-3" />
-              <span>{proctoringStatus.headStable ? 'Head Stable' : 'Head Movement'}</span>
-            </div>
-            
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-full text-xs bg-orange-500/20 text-orange-400">
-              <Eye className="w-3 h-3" />
-              <span>Violations: {proctoringStatus.violations}</span>
-            </div>
-          </div>
-          
-          <div className="flex items-center gap-2">
-            <Camera className={`w-4 h-4 ${modelsLoaded ? 'text-green-400' : 'text-yellow-400'}`} />
-            <span className="text-xs text-slate-300">
-              {modelsLoaded ? 'Proctoring Active' : 'Loading...'}
-            </span>
-          </div>
+    <div className="flex min-h-screen flex-col">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-line bg-surface px-4 py-3 sm:px-6">
+        <span className="flex min-w-0 items-center gap-2 font-bold">
+          <LogoMark className="h-6 w-6 shrink-0" />
+          <span className="truncate">{exam.title}</span>
+        </span>
+        <div className="flex items-center gap-3">
+          <span
+            className={clsx('rounded-lg px-3 py-1.5 text-lg font-extrabold tabular-nums', lowTime ? 'bg-bad/10 text-bad' : 'bg-sunken')}
+            role="timer"
+            aria-label={`Time remaining ${formatClock(remaining ?? 0)}`}
+          >
+            {formatClock(remaining ?? 0)}
+          </span>
+          <Button icon={Send} onClick={() => setConfirmOpen(true)} disabled={submitting}>Submit</Button>
         </div>
-      </div>
+      </header>
 
-      {/* Alert Banner */}
-      {showAlert && (
-        <div className="fixed top-12 left-1/2 transform -translate-x-1/2 z-50 bg-yellow-500 text-black px-4 py-2 rounded-lg shadow-lg animate-pulse">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4" />
-            <span className="text-sm font-medium">{showAlert.message}</span>
+      {status.flagged && (
+        <div className="border-b border-warn/40 bg-warn/10 px-4 py-2 text-center text-sm font-medium text-warn sm:px-6" role="status">
+          This session has been flagged for your instructor to review. You can keep working.
+        </div>
+      )}
+      <div aria-live="assertive" className="sr-only">{alert?.message}</div>
+      {alert && (
+        <div className="fixed inset-x-4 top-20 z-30 mx-auto flex max-w-lg items-start gap-3 rounded-xl border border-bad/30 bg-surface p-4 shadow-lg" aria-hidden="true">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-bad" />
+          <p className="text-sm font-medium">{alert.message}</p>
+        </div>
+      )}
+
+      {fullscreenSupported && !fullscreen && !submitting && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-page/95 p-6" role="alertdialog" aria-labelledby="fs-title" aria-describedby="fs-body">
+          <div className="max-w-sm text-center">
+            <Maximize className="mx-auto h-10 w-10 text-bad" aria-hidden="true" />
+            <h2 id="fs-title" className="mt-4 text-xl font-extrabold">You left fullscreen</h2>
+            <p id="fs-body" className="mt-2 text-muted">This was recorded. Return to fullscreen to continue your exam. The timer keeps running.</p>
+            <Button size="lg" className="mt-6" onClick={enterFullscreen} autoFocus>Return to fullscreen</Button>
           </div>
         </div>
       )}
 
-      {/* Camera Preview */}
-      <div className="fixed bottom-4 right-4 w-48 h-36 rounded-lg overflow-hidden border-2 border-blue-500 shadow-lg z-50 bg-slate-800">
-        <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-        <div className="absolute bottom-0 left-0 right-0 text-center bg-black/70 text-[10px] text-white py-0.5">
-          {proctoringStatus.faceDetected ? '✓ Face Detected' : '✗ No Face Detected'}
+      <div className="mx-auto grid w-full max-w-7xl flex-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[1fr_280px]">
+        <main className="min-w-0">
+          <nav aria-label="Questions" className="mb-6 flex flex-wrap gap-2">
+            {questions.map((q, i) => {
+              const answered = (answers[q._id] ?? '') !== '';
+              return (
+                <button
+                  key={q._id}
+                  onClick={() => setCurrent(i)}
+                  aria-current={i === current ? 'step' : undefined}
+                  aria-label={`Question ${i + 1}${answered ? ', answered' : ''}`}
+                  className={clsx(
+                    'h-9 w-9 rounded-lg border text-sm font-semibold tabular-nums transition-colors',
+                    i === current ? 'border-brand bg-brand text-brand-ink' : answered ? 'border-ok/40 bg-ok/10 text-ok' : 'border-line bg-surface hover:bg-sunken'
+                  )}
+                >
+                  {i + 1}
+                </button>
+              );
+            })}
+          </nav>
+
+          {question ? (
+            <article className="panel p-5 sm:p-8" aria-labelledby="question-title">
+              <div className="mb-4 flex items-center justify-between gap-4 text-sm text-muted">
+                <span>Question {current + 1} of {questions.length}</span>
+                <span>{question.points} {question.points === 1 ? 'point' : 'points'}</span>
+              </div>
+              <h2 id="question-title" className="mb-6 whitespace-pre-line text-lg font-semibold leading-relaxed">{question.text}</h2>
+              <QuestionBody
+                question={question}
+                value={answers[qid] ?? ''}
+                onChange={(v, immediate) => changeAnswer(qid, v, immediate)}
+                onBlur={() => timers.current[qid] && saveAnswer(qid, answersRef.current[qid] ?? '')}
+              />
+              <div className="mt-6 flex items-center justify-between gap-4 border-t border-line pt-5">
+                <Button variant="secondary" icon={ChevronLeft} onClick={() => setCurrent((c) => c - 1)} disabled={current === 0}>Previous</Button>
+                <span className="text-xs text-muted" aria-live="polite">
+                  {save === 'saving' || save === 'pending' ? 'Saving…' : save === 'saved' ? 'Saved' : save === 'error' ? <span className="text-bad">Not saved. Check your connection.</span> : ''}
+                </span>
+                {current < questions.length - 1 ? (
+                  <Button variant="secondary" onClick={() => setCurrent((c) => c + 1)}>
+                    Next <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <Button icon={Send} onClick={() => setConfirmOpen(true)}>Submit</Button>
+                )}
+              </div>
+            </article>
+          ) : (
+            <p className="panel p-6 text-muted">This exam has no questions.</p>
+          )}
+        </main>
+
+        <div className="order-first lg:order-none">
+          <div className="lg:sticky lg:top-24">
+            <ProctorPanel cam={cam} status={status} audioActive={audioActive} fullscreen={fullscreenOk} />
+          </div>
         </div>
       </div>
 
-      {/* Main Content */}
-      <div className="p-6 pt-14">
-        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4 mb-6">
-          <div className="flex justify-between items-center">
-            <div>
-              <h1 className="text-xl font-bold text-white">{exam?.title}</h1>
-              <p className="text-slate-400 text-sm">{exam?.description}</p>
-            </div>
-            <div className="text-right">
-              <p className="text-slate-400 text-xs">Time Remaining</p>
-              <p className={`text-2xl font-bold ${timeLeft < 60 ? 'text-red-400' : 'text-blue-400'}`}>
-                {formatTime(timeLeft || 0)}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6">
-          <div className="mb-4">
-            <div className="flex justify-between text-sm text-slate-400 mb-2">
-              <span>Question {currentQuestionIndex + 1} of {exam?.questions?.length}</span>
-              <span>Points: {currentQuestion?.points || 0}</span>
-            </div>
-            <div className="w-full bg-slate-700 rounded-full h-1.5">
-              <div className="bg-blue-500 h-1.5 rounded-full transition-all" 
-                   style={{ width: `${((currentQuestionIndex + 1) / (exam?.questions?.length || 1)) * 100}%` }} />
-            </div>
-          </div>
-          
-          <h3 className="text-lg font-semibold text-white mb-4">{currentQuestion?.text}</h3>
-          
-          {currentQuestion?.type === 'multiple-choice' && currentQuestion?.options && (
-            <div className="space-y-2">
-              {currentQuestion.options.map((option) => (
-                <label key={option.id} className="flex items-center gap-3 p-3 bg-slate-700/30 rounded-lg cursor-pointer hover:bg-slate-700/50">
-                  <input
-                    type="radio"
-                    name="question"
-                    value={option.id}
-                    checked={currentAnswer === String(option.id)}
-                    onChange={(e) => {
-                      if (currentQuestion?._id) {
-                        handleSaveAnswer(currentQuestion._id, e.target.value);
-                        setAnswers(prev => ({ ...prev, [currentQuestion._id]: e.target.value }));
-                      }
-                    }}
-                    className="w-4 h-4 text-blue-500"
-                  />
-                  <span className="text-slate-300">{option.text}</span>
-                </label>
-              ))}
-            </div>
-          )}
-          
-          {currentQuestion?.type === 'writing' && (
-            <textarea
-              value={currentAnswer}
-              onChange={(e) => {
-                if (currentQuestion?._id) {
-                  setAnswers(prev => ({ ...prev, [currentQuestion._id]: e.target.value }));
-                }
-              }}
-              onBlur={() => currentQuestion?._id && handleSaveAnswer(currentQuestion._id, currentAnswer)}
-              placeholder="Type your answer here..."
-              className="w-full p-3 bg-slate-700/30 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none min-h-[150px]"
-            />
-          )}
-          
-          {currentQuestion?.type === 'coding' && (
-            <textarea
-              value={currentAnswer}
-              onChange={(e) => {
-                if (currentQuestion?._id) {
-                  setAnswers(prev => ({ ...prev, [currentQuestion._id]: e.target.value }));
-                }
-              }}
-              onBlur={() => currentQuestion?._id && handleSaveAnswer(currentQuestion._id, currentAnswer)}
-              placeholder="Write your code here..."
-              className="w-full p-3 bg-slate-700/30 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none min-h-[200px] font-mono text-sm"
-            />
-          )}
-        </div>
-
-        <div className="flex justify-between mt-6">
-          <button
-            onClick={() => {
-              if (currentQuestion?._id) handleSaveAnswer(currentQuestion._id, currentAnswer);
-              if (currentQuestionIndex > 0) setCurrentQuestionIndex(prev => prev - 1);
-            }}
-            disabled={currentQuestionIndex === 0}
-            className="px-5 py-2 rounded-lg bg-slate-700 text-white disabled:opacity-50 hover:bg-slate-600 transition-colors"
-          >
-            Previous
-          </button>
-          
-          <button
-            onClick={() => {
-              if (currentQuestionIndex + 1 === exam?.questions?.length) {
-                handleSubmitExam();
-              } else {
-                if (currentQuestion?._id) handleSaveAnswer(currentQuestion._id, currentAnswer);
-                setCurrentQuestionIndex(prev => prev + 1);
-              }
-            }}
-            disabled={submitting}
-            className="px-5 py-2 rounded-lg bg-gradient-to-r from-blue-500 to-purple-600 text-white font-semibold disabled:opacity-50 transition-all hover:shadow-lg"
-          >
-            {currentQuestionIndex + 1 === exam?.questions?.length ? 'Submit Exam' : 'Next'}
-          </button>
-        </div>
-      </div>
+      <Modal
+        open={confirmOpen}
+        onClose={() => !submitting && setConfirmOpen(false)}
+        title="Submit your exam?"
+        description={
+          answeredCount < questions.length
+            ? `You have answered ${answeredCount} of ${questions.length} questions. You can't change your answers after submitting.`
+            : "You've answered every question. You can't change your answers after submitting."
+        }
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmOpen(false)} disabled={submitting}>Keep working</Button>
+            <Button icon={Send} loading={submitting} onClick={() => finish(false)}>Submit exam</Button>
+          </>
+        }
+      />
     </div>
   );
 }

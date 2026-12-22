@@ -1,0 +1,6 @@
+# Automatic HTTPS (Let's Encrypt for a real domain, a local cert for "localhost").
+# Browsers only allow webcam/mic access over HTTPS, so this is required.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy web:80
+}

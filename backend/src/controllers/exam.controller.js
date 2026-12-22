@@ -1,4 +1,10 @@
 import Exam from '../models/Exam.js';
+import User from '../models/User.js';
+import { stripAnswers } from '../utils/access.js';
+
+// Fields an admin may set from the request body.
+const pick = ({ title, description, type, duration, passingScore, scheduledAt, generalInstructions, proctoringRules, questions, status }) =>
+  Object.fromEntries(Object.entries({ title, description, type, duration, passingScore, scheduledAt, generalInstructions, proctoringRules, questions, status }).filter(([, v]) => v !== undefined));
 
 // GET /api/exams
 export const getExams = async (req, res, next) => {
@@ -12,11 +18,9 @@ export const getExams = async (req, res, next) => {
         .sort('-createdAt');
     } else {
       // Students see all active/scheduled exams
-      exams = await Exam.find({ 
-        status: { $in: ['scheduled', 'active'] }
-      })
-      .populate('createdBy', 'name email')
-      .sort('-createdAt');
+      exams = (await Exam.find({ status: { $in: ['scheduled', 'active'] } })
+        .populate('createdBy', 'name email')
+        .sort('-createdAt')).map(stripAnswers);
     }
     
     res.json({ exams });
@@ -30,7 +34,7 @@ export const getExamById = async (req, res, next) => {
   try {
     const exam = await Exam.findById(req.params.id).populate('createdBy', 'name email');
     if (!exam) return res.status(404).json({ message: 'Exam not found' });
-    res.json({ exam });
+    res.json({ exam: req.user.role === 'admin' ? exam : stripAnswers(exam) });
   } catch (err) {
     next(err);
   }
@@ -39,14 +43,12 @@ export const getExamById = async (req, res, next) => {
 // POST /api/exams
 export const createExam = async (req, res, next) => {
   try {
-    const User = await import('../models/User.js').then(m => m.default);
-    
     // Get all active students to auto-assign
     const allStudents = await User.find({ role: 'student', isActive: true }).select('_id');
     const studentIds = allStudents.map(s => s._id);
     
     const exam = await Exam.create({ 
-      ...req.body, 
+      ...pick(req.body),
       createdBy: req.user._id,
       participants: studentIds,
       status: req.body.status || 'scheduled'
@@ -63,7 +65,7 @@ export const updateExam = async (req, res, next) => {
   try {
     const exam = await Exam.findOneAndUpdate(
       { _id: req.params.id, createdBy: req.user._id },
-      req.body,
+      pick(req.body),
       { new: true, runValidators: true }
     );
     if (!exam) return res.status(404).json({ message: 'Exam not found or not authorized' });

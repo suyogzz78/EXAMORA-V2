@@ -1,7 +1,6 @@
 # python/app.py - COMPLETE FIXED VERSION
 
 from flask import Flask, request, jsonify
-from flask_cors import CORS
 import face_recognition
 import numpy as np
 import cv2
@@ -29,7 +28,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-CORS(app, resources={r"/*": {"origins": "*"}})
+# No CORS: only the Node API calls this service.
 
 # ====== MONGODB CONNECTION ======
 try:
@@ -470,30 +469,6 @@ def end_session():
         logger.error(f"End session error: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
-@app.route('/clear-data', methods=['POST'])
-def clear_data():
-    global knn_model, label_encoder, student_embeddings_cache, all_embeddings, all_student_ids
-    
-    try:
-        student_embeddings_cache = {}
-        all_embeddings = []
-        all_student_ids = []
-        knn_model = None
-        label_encoder = None
-        
-        if os.path.exists(KNN_MODEL_PATH):
-            os.remove(KNN_MODEL_PATH)
-        if os.path.exists(ENCODER_PATH):
-            os.remove(ENCODER_PATH)
-        
-        logger.info("🗑️ All face data cleared")
-        
-        return jsonify({'success': True, 'message': 'All data cleared'})
-        
-    except Exception as e:
-        logger.error(f"Clear data error: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
-
 # ====== STARTUP ======
 if __name__ == '__main__':
     load_embeddings_from_db()
@@ -506,4 +481,4 @@ if __name__ == '__main__':
     logger.info(f"🌐 Port: 5001")
     logger.info("=" * 50)
     
-    app.run(host='0.0.0.0', port=5001, debug=False, threaded=True)
+    app.run(host=os.getenv('HOST', '127.0.0.1'), port=5001, debug=False, threaded=True)

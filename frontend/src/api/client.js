@@ -1,26 +1,26 @@
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api' });
 
-const api = axios.create({ baseURL: API_URL });
-
-// Attach token to every request
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
-// Handle 401 - redirect to login
 api.interceptors.response.use(
-  r => r,
+  (r) => r,
   (err) => {
-    if (err.response?.status === 401) {
+    // A failed login is a wrong password, not an expired session.
+    if (err.response?.status === 401 && !err.config?.url?.includes('/auth/login')) {
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      window.location.assign('/login');
     }
     return Promise.reject(err);
   }
 );
+
+export const errorMessage = (err, fallback = 'Something went wrong. Try again.') =>
+  err?.response?.data?.message || (err?.response ? fallback : 'Cannot reach the server. Check your connection and try again.');
 
 export default api;

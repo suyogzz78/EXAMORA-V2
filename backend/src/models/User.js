@@ -18,7 +18,7 @@ const userSchema = new mongoose.Schema({
   password: {
     type: String,
     required: [true, 'Password is required'],
-    minlength: 6,
+    minlength: 8,
     select: false,
   },
   role: {
@@ -26,14 +26,10 @@ const userSchema = new mongoose.Schema({
     enum: ['admin', 'student'],
     default: 'student',
   },
-  faceDescriptor: {
-  type: [Number],
-  default: null,
-},
-faceDescriptors: {
-  type: [[Number]],  // Array of arrays for multiple samples
-  default: [],
-},
+  faceDescriptors: {
+    type: [[Number]], // one embedding per enrollment sample
+    default: [],
+  },
   faceRegisteredAt: {
     type: Date,
     default: null,
@@ -69,6 +65,7 @@ userSchema.methods.comparePassword = async function (candidate) {
 userSchema.methods.toJSON = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.faceDescriptors; // biometric data never leaves the server
   delete obj.__v;
   return obj;
 };

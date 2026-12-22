@@ -1,121 +1,53 @@
-import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { useAuthStore } from '../../store/authStore';
-import { Eye, AlertCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import AuthLayout from './AuthLayout.jsx';
+import Field from '../../components/ui/Field.jsx';
+import Button from '../../components/ui/Button.jsx';
+import { useAuthStore } from '../../store/authStore.js';
 
 export default function Register() {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [passwordError, setPasswordError] = useState('');
-  const { register, loading, error } = useAuthStore();
+  const [form, setForm] = useState({ name: '', email: '', password: '', confirm: '' });
+  const [touched, setTouched] = useState(false);
+  const { register, loading, error, clearError } = useAuthStore();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e) => {
+  useEffect(() => clearError, [clearError]);
+
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+  const errors = {
+    name: !form.name.trim() && 'Enter your full name.',
+    email: !/^\S+@\S+\.\S+$/.test(form.email) && 'Enter a valid email address.',
+    password: form.password.length < 8 && 'Use at least 8 characters.',
+    confirm: form.confirm !== form.password && 'Passwords do not match.',
+  };
+  const valid = !Object.values(errors).some(Boolean);
+
+  const submit = async (e) => {
     e.preventDefault();
-    
-    if (password !== confirmPassword) {
-      setPasswordError('Passwords do not match');
-      return;
-    }
-    
-    setPasswordError('');
-    const success = await register(name, email, password);
-    
-    if (success) {
-      navigate('/face-register');
-    }
+    setTouched(true);
+    if (!valid) return;
+    const user = await register(form.name.trim(), form.email.trim(), form.password);
+    if (user) navigate('/student/enroll', { replace: true });
   };
 
+  const err = (key) => (touched ? errors[key] || undefined : undefined);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <div className="bg-slate-900/80 backdrop-blur border border-slate-800 rounded-2xl p-8">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-electric to-blue-700 flex items-center justify-center">
-              <Eye className="w-6 h-6 text-white" />
-            </div>
-            <h1 className="text-2xl font-syne font-bold text-white">Examora</h1>
-          </div>
-
-          <h2 className="text-2xl font-syne font-bold text-white mb-2">Create Account</h2>
-          <p className="text-slate-400 mb-8">Sign up to get started</p>
-
-          {(error || passwordError) && (
-            <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4 mb-6 flex gap-3">
-              <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0" />
-              <p className="text-red-400 text-sm">{passwordError || error}</p>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-sm font-semibold text-slate-300 mb-2">Full Name</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="John Doe"
-                className="w-full px-4 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:border-electric focus:outline-none transition-colors"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-300 mb-2">Email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full px-4 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:border-electric focus:outline-none transition-colors"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-300 mb-2">Password</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:border-electric focus:outline-none transition-colors"
-                required
-                minLength={6}
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-300 mb-2">Confirm Password</label>
-              <input
-                type="password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-3 rounded-lg bg-slate-800 border border-slate-700 text-white placeholder-slate-500 focus:border-electric focus:outline-none transition-colors"
-                required
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 rounded-lg bg-gradient-to-r from-electric to-blue-600 text-white font-semibold hover:shadow-lg hover:shadow-electric/50 disabled:opacity-50 transition-all"
-            >
-              {loading ? 'Creating account...' : 'Sign Up'}
-            </button>
-          </form>
-
-          <p className="text-center text-slate-400 text-sm mt-6">
-            Already have an account?{' '}
-            <Link to="/login" className="text-electric hover:text-blue-400 font-semibold">
-              Sign in
-            </Link>
-          </p>
-        </div>
-      </div>
-    </div>
+    <AuthLayout
+      title="Create your student account"
+      description="Next, you'll register your face so you can be verified at exam time."
+      footer={<>Already have an account? <Link to="/login" className="font-semibold text-brand hover:underline">Sign in</Link></>}
+    >
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        {error && <p className="rounded-lg bg-bad/10 p-3 text-sm text-bad" role="alert">{error}</p>}
+        <Field label="Full name" autoComplete="name" value={form.name} onChange={set('name')} error={err('name')} />
+        <Field label="Email" type="email" autoComplete="email" value={form.email} onChange={set('email')} error={err('email')} />
+        <Field label="Password" type="password" autoComplete="new-password" value={form.password} onChange={set('password')} hint="At least 8 characters." error={err('password')} />
+        <Field label="Confirm password" type="password" autoComplete="new-password" value={form.confirm} onChange={set('confirm')} error={err('confirm')} />
+        <Button type="submit" size="lg" className="w-full" loading={loading}>
+          Create account
+        </Button>
+      </form>
+    </AuthLayout>
   );
 }

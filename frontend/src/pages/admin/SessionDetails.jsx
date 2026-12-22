@@ -1,431 +1,290 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { sessionAPI, proctoringAPI } from '../../api/services';
-import { ArrowLeft, AlertTriangle, Clock, User, FileText, Eye, CheckCircle, XCircle, Save, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import clsx from 'clsx';
+import { ArrowLeft, CheckCircle2, Flag, RotateCcw, Save, ShieldCheck, XCircle } from 'lucide-react';
+import { PageHeader } from '../../components/layout/AppShell.jsx';
+import Button from '../../components/ui/Button.jsx';
+import Badge from '../../components/ui/Badge.jsx';
+import Field from '../../components/ui/Field.jsx';
+import Modal from '../../components/ui/Modal.jsx';
+import EmptyState from '../../components/ui/EmptyState.jsx';
+import { PageLoader } from '../../components/ui/Spinner.jsx';
+import ProctorSeal from '../../components/proctoring/ProctorSeal.jsx';
+import ViolationList from '../../components/proctoring/ViolationList.jsx';
+import { proctoringAPI, sessionAPI, userAPI } from '../../api/services.js';
+import { errorMessage } from '../../api/client.js';
+import { toast } from '../../store/toastStore.js';
+import { STATUS, formatDateTime } from '../../lib/format.js';
+
+function Stat({ label, children }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="mt-0.5 truncate font-semibold">{children}</dd>
+    </div>
+  );
+}
 
 export default function SessionDetails() {
   const { sessionId } = useParams();
-  const navigate = useNavigate();
   const [session, setSession] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [violations, setViolations] = useState([]);
-  const [gradingMode, setGradingMode] = useState(false);
-  const [marks, setMarks] = useState({});
-  const [feedback, setFeedback] = useState({});
-  const [totalScore, setTotalScore] = useState(0);
-  const [maxScore, setMaxScore] = useState(0);
+  const [error, setError] = useState(null);
+  const [grades, setGrades] = useState({}); // questionId -> { score, feedback }
+  const [saving, setSaving] = useState(false);
+  const [modal, setModal] = useState(null); // 'flag' | 'reset'
+  const [flagReason, setFlagReason] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    fetchSessionDetails();
+  const load = useCallback(async () => {
+    try {
+      const [s, v] = await Promise.all([sessionAPI.getById(sessionId), proctoringAPI.getViolations(sessionId)]);
+      const sess = s.data.session;
+      setSession(sess);
+      setViolations(v.data.violations || []);
+      const questions = sess.exam?.questions || [];
+      setGrades(
+        Object.fromEntries(
+          (sess.answers || []).map((a) => {
+            const q = questions.find((x) => String(x._id) === String(a.questionId));
+            // Suggest a score for multiple choice; the instructor can override it.
+            const suggested = q?.type === 'multiple-choice' ? (a.answer === String(q.correctOption) ? q.points : 0) : '';
+            return [String(a.questionId), { score: a.score ?? suggested, feedback: a.feedback || '' }];
+          })
+        )
+      );
+    } catch (err) {
+      setError(errorMessage(err, 'This session could not be loaded.'));
+    }
   }, [sessionId]);
 
-  const fetchSessionDetails = async () => {
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const questions = session?.exam?.questions || [];
+  const maxScore = useMemo(() => questions.reduce((sum, q) => sum + (q.points || 0), 0), [questions]);
+  const total = Object.values(grades).reduce((sum, g) => sum + (Number(g.score) || 0), 0);
+
+  if (error) return <p className="panel p-6 text-bad" role="alert">{error}</p>;
+  if (!session) return <PageLoader />;
+
+  const st = STATUS[session.status] || { label: session.status, tone: 'neutral' };
+  const finished = Boolean(session.completedAt);
+  const passMark = session.exam?.passingScore ?? 60;
+  const answerFor = (qid) => session.answers?.find((a) => String(a.questionId) === String(qid));
+
+  const saveGrades = async () => {
+    const percentage = maxScore ? (total / maxScore) * 100 : 0;
+    setSaving(true);
     try {
-      const [sessionRes, violationsRes] = await Promise.all([
-        sessionAPI.getById(sessionId),
-        proctoringAPI.getViolations(sessionId)
-      ]);
-      
-      const sessionData = sessionRes.data.session;
-      setSession(sessionData);
-      setViolations(violationsRes.data.violations || []);
-      
-      // Calculate max score from exam questions
-      if (sessionData.exam?.questions) {
-        const max = sessionData.exam.questions.reduce((sum, q) => sum + (q.points || 0), 0);
-        setMaxScore(max);
-      }
-      
-      // Initialize marks if session has existing score
-      if (sessionData.score !== null && sessionData.answers) {
-        const savedMarks = {};
-        sessionData.answers.forEach((answer, index) => {
-          if (answer.score !== undefined) {
-            savedMarks[index] = answer.score;
-          }
-        });
-        setMarks(savedMarks);
-        setTotalScore(sessionData.score || 0);
-      }
-      
+      await sessionAPI.updateGrades(sessionId, {
+        answers: session.answers.map((a) => ({
+          ...a,
+          score: Number(grades[String(a.questionId)]?.score) || 0,
+          feedback: grades[String(a.questionId)]?.feedback || '',
+        })),
+        score: total,
+        totalPoints: maxScore,
+        percentage,
+        passed: percentage >= passMark,
+      });
+      toast('success', 'Grades saved', `${total} of ${maxScore} points (${Math.round(percentage)}%).`);
+      await load();
     } catch (err) {
-      console.error('Failed to fetch session details:', err);
+      toast('error', 'Could not save grades', errorMessage(err));
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
-  const handleMarkChange = (questionIndex, value) => {
-    const newMarks = { ...marks, [questionIndex]: parseInt(value) || 0 };
-    setMarks(newMarks);
-    
-    // Calculate new total
-    const newTotal = Object.values(newMarks).reduce((sum, mark) => sum + mark, 0);
-    setTotalScore(newTotal);
-  };
-
-  const handleFeedbackChange = (questionIndex, value) => {
-    setFeedback({ ...feedback, [questionIndex]: value });
-  };
-
-const handleSaveGrades = async () => {
-  try {
-    // Calculate percentage
-    const percentage = (totalScore / maxScore) * 100;
-    const passed = percentage >= (session.exam?.passingScore || 60);
-    
-    // Prepare answers with scores and feedback
-    const updatedAnswers = session.answers.map((answer, index) => ({
-      ...answer,
-      score: marks[index] || 0,
-      feedback: feedback[index] || ''
-    }));
-    
-    // Prepare grade data for backend
-    const gradeData = {
-      answers: updatedAnswers,
-      score: totalScore,
-      totalPoints: maxScore,
-      percentage: percentage,
-      passed: passed
-    };
-    
-    console.log('Saving grades to database:', gradeData);
-    
-    // Save to database
-    const response = await sessionAPI.updateGrades(sessionId, gradeData);
-    
-    if (response.data.success) {
-      // Update local state with saved data
-      setSession(response.data.session);
-      setGradingMode(false);
-      alert(`✅ Grades saved successfully!\nTotal: ${totalScore}/${maxScore} (${percentage.toFixed(1)}%)\nResult: ${passed ? 'PASSED' : 'FAILED'}`);
-      
-      // Refresh session details
-      await fetchSessionDetails();
-    } else {
-      throw new Error('Failed to save grades');
-    }
-    
-  } catch (err) {
-    console.error('Failed to save grades:', err);
-    alert('Error saving grades to database: ' + (err.response?.data?.message || err.message));
-  }
-};
-
-  const getViolationSeverityColor = (severity) => {
-    switch(severity) {
-      case 'high': return 'text-red-400 bg-red-500/20';
-      case 'medium': return 'text-yellow-400 bg-yellow-500/20';
-      case 'low': return 'text-blue-400 bg-blue-500/20';
-      default: return 'text-gray-400 bg-gray-500/20';
+  const flag = async () => {
+    setBusy(true);
+    try {
+      await proctoringAPI.flag(sessionId, flagReason.trim() || 'Flagged by instructor');
+      toast('success', 'Session flagged');
+      setModal(null);
+      await load();
+    } catch (err) {
+      toast('error', 'Could not flag session', errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const getQuestionTypeIcon = (type) => {
-    switch(type) {
-      case 'multiple-choice': return <CheckCircle className="w-4 h-4 text-green-400" />;
-      case 'coding': return <FileText className="w-4 h-4 text-blue-400" />;
-      default: return <FileText className="w-4 h-4 text-gray-400" />;
+  const resetFace = async () => {
+    setBusy(true);
+    try {
+      await userAPI.resetFace(session.student._id);
+      toast('success', 'Face registration reset', `${session.student.name} will register again at next sign-in.`);
+      setModal(null);
+    } catch (err) {
+      toast('error', 'Could not reset face', errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900 flex items-center justify-center">
-        <div className="text-white text-xl">Loading session details...</div>
-      </div>
-    );
-  }
-
-  if (!session) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900 flex items-center justify-center">
-        <div className="text-white text-xl">Session not found</div>
-      </div>
-    );
-  }
-
-  const percentage = session.score && maxScore ? (session.score / maxScore) * 100 : 0;
-  const passed = percentage >= (session.exam?.passingScore || 60);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 to-slate-900">
-      <div className="p-6">
-        {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => navigate('/admin/dashboard')}
-              className="p-2 rounded-lg bg-slate-800 text-white hover:bg-slate-700"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <h1 className="text-3xl font-bold text-white">Session Details</h1>
-          </div>
-          
-          {!gradingMode && session.status === 'completed' && (
-            <button
-              onClick={() => setGradingMode(true)}
-              className="px-4 py-2 rounded-lg bg-gradient-to-r from-electric to-blue-600 text-white font-semibold flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4" /> Grade Exam
-            </button>
-          )}
-        </div>
+    <>
+      <PageHeader
+        back={
+          <Link to="/admin" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Monitor
+          </Link>
+        }
+        title={session.student?.name || 'Unknown student'}
+        description={`${session.exam?.title || 'Deleted exam'}, ${session.student?.email || ''}`}
+        actions={
+          <>
+            {session.student?._id && (
+              <Button variant="secondary" icon={RotateCcw} onClick={() => setModal('reset')}>Reset face</Button>
+            )}
+            {session.status !== 'flagged' && (
+              <Button variant="secondary" icon={Flag} onClick={() => setModal('flag')}>Flag session</Button>
+            )}
+          </>
+        }
+      />
 
-        {/* Summary Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-slate-400 text-sm">Total Score</p>
-                <p className="text-2xl font-bold text-white">
-                  {session.score !== null ? `${session.score}/${maxScore}` : 'Not graded'}
-                </p>
-              </div>
-              {session.score !== null && (
-                <div className={`px-3 py-1 rounded-full text-sm font-semibold ${passed ? 'bg-green-500/20 text-green-400' : 'bg-red-500/20 text-red-400'}`}>
-                  {passed ? 'PASSED' : 'FAILED'}
-                </div>
-              )}
-            </div>
-          </div>
-          
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4">
-            <p className="text-slate-400 text-sm">Percentage</p>
-            <p className="text-2xl font-bold text-white">
-              {session.score !== null ? `${percentage.toFixed(1)}%` : 'N/A'}
-            </p>
-          </div>
-          
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4">
-            <p className="text-slate-400 text-sm">Passing Score</p>
-            <p className="text-2xl font-bold text-white">{session.exam?.passingScore || 60}%</p>
-          </div>
-          
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4">
-            <p className="text-slate-400 text-sm">Violations</p>
-            <p className="text-2xl font-bold text-yellow-400">{violations.length}</p>
-          </div>
-        </div>
+      <div className="panel mb-8 flex flex-col gap-6 p-5 sm:flex-row sm:items-center">
+        <ProctorSeal score={session.violationScore || 0} flagged={session.status === 'flagged'} />
+        <dl className="grid flex-1 grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-4">
+          <Stat label="Status"><Badge tone={st.tone}>{st.label}</Badge></Stat>
+          <Stat label="Events recorded">{violations.length}</Stat>
+          <Stat label="Started">{formatDateTime(session.startedAt)}</Stat>
+          <Stat label="Submitted">{finished ? formatDateTime(session.completedAt) : 'Not yet'}</Stat>
+          <Stat label="Identity at last check">
+            <span className={session.identityVerified ? 'text-ok' : 'text-bad'}>{session.identityVerified ? 'Matched' : 'Not matched'}</span>
+          </Stat>
+          <Stat label="Grade">
+            {session.gradedAt ? (
+              <span>{session.score}/{session.totalPoints} ({Math.round(session.percentage)}%){' '}
+                <span className={session.passed ? 'text-ok' : 'text-bad'}>{session.passed ? 'Passed' : 'Not passed'}</span>
+              </span>
+            ) : 'Not graded'}
+          </Stat>
+          {session.flaggedReason && <div className="col-span-2"><Stat label="Flag reason">{session.flaggedReason}</Stat></div>}
+        </dl>
+      </div>
 
-        {/* Student & Exam Info */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6">
-            <h2 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-              <User className="w-5 h-5 text-blue-400" />
-              Student Information
-            </h2>
-            <div className="space-y-2">
-              <p className="text-slate-300"><span className="font-semibold">Name:</span> {session.student?.name || 'N/A'}</p>
-              <p className="text-slate-300"><span className="font-semibold">Email:</span> {session.student?.email || 'N/A'}</p>
-              <p className="text-slate-300"><span className="font-semibold">Face Registered:</span> {session.student?.faceRegisteredAt ? 'Yes' : 'No'}</p>
-            </div>
+      <div className="grid gap-8 xl:grid-cols-[1fr_360px]">
+        <section aria-labelledby="answers-h" className="min-w-0">
+          <div className="mb-3 flex items-end justify-between gap-4">
+            <h2 id="answers-h" className="text-lg font-bold">Answers</h2>
+            <p className="text-sm text-muted">Pass mark {passMark}%</p>
           </div>
-
-          <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6">
-            <h2 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-              <FileText className="w-5 h-5 text-green-400" />
-              Exam Information
-            </h2>
-            <div className="space-y-2">
-              <p className="text-slate-300"><span className="font-semibold">Exam:</span> {session.exam?.title || 'N/A'}</p>
-              <p className="text-slate-300"><span className="font-semibold">Type:</span> {session.exam?.type || 'N/A'}</p>
-              <p className="text-slate-300"><span className="font-semibold">Status:</span> 
-                <span className={`ml-2 px-2 py-1 rounded-full text-xs font-semibold ${
-                  session.status === 'completed' ? 'bg-green-500/20 text-green-400' :
-                  session.status === 'in_progress' ? 'bg-blue-500/20 text-blue-400' :
-                  session.status === 'flagged' ? 'bg-red-500/20 text-red-400' :
-                  'bg-gray-500/20 text-gray-400'
-                }`}>
-                  {session.status}
-                </span>
-              </p>
-              <p className="text-slate-300"><span className="font-semibold">Started:</span> {new Date(session.startedAt).toLocaleString()}</p>
-              {session.completedAt && (
-                <p className="text-slate-300"><span className="font-semibold">Completed:</span> {new Date(session.completedAt).toLocaleString()}</p>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Questions and Answers with Grading */}
-        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6 mb-6">
-          <h2 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-            <CheckCircle className="w-5 h-5 text-purple-400" />
-            Questions & Answers
-          </h2>
-          
-          {session.answers && session.answers.length > 0 ? (
-            <div className="space-y-6">
-              {session.answers.map((answer, index) => {
-                const question = session.exam?.questions?.[index];
-                const isMultipleChoice = question?.type === 'multiple-choice';
-                const isAutoGradable = isMultipleChoice;
-                const studentAnswer = answer.answer;
-                const correctAnswer = isMultipleChoice ? 
-                  question.options?.find(opt => opt.id === question.correctOption)?.text : 
-                  null;
-                const isCorrect = isMultipleChoice && studentAnswer === String(question.correctOption);
-                
+          {questions.length === 0 ? (
+            <div className="panel"><EmptyState title="No questions">This exam has no questions.</EmptyState></div>
+          ) : (
+            <ol className="space-y-4">
+              {questions.map((q, i) => {
+                const a = answerFor(q._id);
+                const qid = String(q._id);
+                const mc = q.type === 'multiple-choice';
+                const chosen = mc && a ? q.options?.find((o) => String(o.id) === a.answer) : null;
+                const correct = mc && a?.answer === String(q.correctOption);
                 return (
-                  <div key={index} className="bg-slate-700/30 rounded-lg p-4">
-                    <div className="flex justify-between items-start mb-3">
-                      <div className="flex items-center gap-2">
-                        {getQuestionTypeIcon(question?.type)}
-                        <h3 className="text-lg font-semibold text-white">Question {index + 1}</h3>
-                        {question?.points && (
-                          <span className="text-sm text-slate-400">({question.points} points)</span>
+                  <li key={qid} className="panel p-5">
+                    <div className="mb-2 flex items-center justify-between gap-3 text-sm text-muted">
+                      <span>Question {i + 1}</span>
+                      <span>{q.points} points</span>
+                    </div>
+                    <p className="whitespace-pre-line font-semibold">{q.text}</p>
+
+                    {!a || a.answer === '' ? (
+                      <p className="mt-3 rounded-lg bg-sunken p-3 text-sm text-muted">Not answered</p>
+                    ) : mc ? (
+                      <div className="mt-3 space-y-1.5">
+                        <p className={clsx('flex items-center gap-2 rounded-lg border p-3 text-sm', correct ? 'border-ok/40 bg-ok/5' : 'border-bad/40 bg-bad/5')}>
+                          {correct ? <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden="true" /> : <XCircle className="h-4 w-4 text-bad" aria-hidden="true" />}
+                          <span><span className="sr-only">{correct ? 'Correct: ' : 'Incorrect: '}</span>{chosen?.text || a.answer}</span>
+                        </p>
+                        {!correct && (
+                          <p className="px-3 text-sm text-muted">Correct answer: {q.options?.find((o) => o.id === q.correctOption)?.text}</p>
                         )}
                       </div>
-                      {isAutoGradable && !gradingMode && (
-                        <div className="flex items-center gap-2">
-                          {isCorrect ? (
-                            <CheckCircle className="w-5 h-5 text-green-400" />
-                          ) : (
-                            <XCircle className="w-5 h-5 text-red-400" />
-                          )}
-                          <span className="text-sm text-slate-300">
-                            {isCorrect ? 'Correct' : 'Incorrect'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                    
-                    <p className="text-white mb-3">{question?.text || 'Question text not available'}</p>
-                    
-                    {/* Student Answer */}
-                    <div className="mb-3">
-                      <p className="text-sm font-semibold text-slate-300 mb-1">Student's Answer:</p>
-                      <div className="bg-slate-800 rounded-lg p-3">
-                        <p className="text-slate-200">{studentAnswer || 'No answer provided'}</p>
-                      </div>
-                    </div>
-                    
-                    {/* Correct Answer for Multiple Choice */}
-                    {isMultipleChoice && correctAnswer && (
-                      <div className="mb-3">
-                        <p className="text-sm font-semibold text-green-400 mb-1">Correct Answer:</p>
-                        <div className="bg-green-500/10 rounded-lg p-3 border border-green-500/30">
-                          <p className="text-green-300">{correctAnswer}</p>
-                        </div>
+                    ) : (
+                      <pre className={clsx('mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-3 text-sm', q.type === 'coding' ? 'font-mono text-xs' : 'font-sans')}>
+                        {a.answer}
+                      </pre>
+                    )}
+
+                    {a && finished && (
+                      <div className="mt-4 grid gap-3 border-t border-line pt-4 sm:grid-cols-[120px_1fr]">
+                        <Field
+                          label={`Score (of ${q.points})`}
+                          type="number"
+                          min="0"
+                          max={q.points}
+                          value={grades[qid]?.score ?? ''}
+                          onChange={(e) => setGrades({ ...grades, [qid]: { ...grades[qid], score: e.target.value } })}
+                        />
+                        <Field
+                          label="Feedback"
+                          value={grades[qid]?.feedback ?? ''}
+                          placeholder="Optional, shown with the grade"
+                          onChange={(e) => setGrades({ ...grades, [qid]: { ...grades[qid], feedback: e.target.value } })}
+                        />
                       </div>
                     )}
-                    
-                    {/* Grading Input */}
-                    {gradingMode && (
-                      <div className="mt-3 space-y-3">
-                        <div className="flex items-center gap-4">
-                          <label className="text-sm font-semibold text-slate-300">Marks Awarded:</label>
-                          <input
-                            type="number"
-                            min="0"
-                            max={question?.points || 10}
-                            value={marks[index] || answer.score || 0}
-                            onChange={(e) => handleMarkChange(index, e.target.value)}
-                            className="w-24 px-3 py-1 rounded-lg bg-slate-700 border border-slate-600 text-white"
-                          />
-                          <span className="text-slate-400">/ {question?.points || 10}</span>
-                        </div>
-                        
-                        <div>
-                          <label className="text-sm font-semibold text-slate-300 mb-1 block">Feedback (Optional):</label>
-                          <textarea
-                            value={feedback[index] || answer.feedback || ''}
-                            onChange={(e) => handleFeedbackChange(index, e.target.value)}
-                            rows="2"
-                            placeholder="Add feedback for the student..."
-                            className="w-full px-3 py-2 rounded-lg bg-slate-700 border border-slate-600 text-white text-sm"
-                          />
-                        </div>
-                      </div>
-                    )}
-                    
-                    {/* Display Feedback if exists */}
-                    {!gradingMode && answer.feedback && (
-                      <div className="mt-3 bg-blue-500/10 rounded-lg p-3 border border-blue-500/30">
-                        <p className="text-sm font-semibold text-blue-400 mb-1">Feedback:</p>
-                        <p className="text-slate-300 text-sm">{answer.feedback}</p>
-                      </div>
-                    )}
-                  </div>
+                  </li>
                 );
               })}
-            </div>
-          ) : (
-            <p className="text-slate-400 text-center py-8">No answers submitted for this session</p>
+            </ol>
           )}
-        </div>
 
-        {/* Violations Section */}
-        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6 mb-6">
-          <h2 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-yellow-400" />
-            Proctoring Violations ({violations.length})
-          </h2>
-          
-          {violations.length === 0 ? (
-            <p className="text-slate-400 text-center py-8">No violations recorded for this session</p>
-          ) : (
-            <div className="space-y-3">
-              {violations.map((violation, index) => (
-                <div key={index} className="bg-slate-700/30 rounded-lg p-4">
-                  <div className="flex justify-between items-start mb-2">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getViolationSeverityColor(violation.severity)}`}>
-                        {violation.severity.toUpperCase()}
-                      </span>
-                      <span className="text-white font-semibold">{violation.type.replace(/_/g, ' ').toUpperCase()}</span>
-                    </div>
-                    <span className="text-sm text-slate-400">
-                      {new Date(violation.timestamp).toLocaleString()}
-                    </span>
-                  </div>
-                  {violation.metadata && Object.keys(violation.metadata).length > 0 && (
-                    <div className="mt-2 text-sm text-slate-400">
-                      <pre className="text-xs">{JSON.stringify(violation.metadata, null, 2)}</pre>
-                    </div>
-                  )}
-                </div>
-              ))}
+          {finished && session.answers?.length > 0 && (
+            <div className="sticky bottom-4 mt-6 flex flex-col gap-3 rounded-xl border border-line bg-surface/95 p-4 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm">
+                Total <span className="font-bold tabular-nums">{total} / {maxScore}</span>{' '}
+                <span className="text-muted">({maxScore ? Math.round((total / maxScore) * 100) : 0}%)</span>
+              </p>
+              <Button icon={Save} loading={saving} onClick={saveGrades}>{session.gradedAt ? 'Update grades' : 'Save grades'}</Button>
             </div>
           )}
-        </div>
+          {!finished && <p className="mt-4 text-sm text-muted">You can grade this session once the student submits it.</p>}
+        </section>
 
-        {/* Grading Actions */}
-        {gradingMode && (
-          <div className="flex justify-end gap-4">
-            <button
-              onClick={() => setGradingMode(false)}
-              className="px-6 py-2 rounded-lg bg-slate-700 text-white font-semibold"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleSaveGrades}
-              className="px-6 py-2 rounded-lg bg-gradient-to-r from-electric to-blue-600 text-white font-semibold flex items-center gap-2"
-            >
-              <Save className="w-4 h-4" /> Save Grades
-            </button>
+        <section aria-labelledby="events-h" className="panel h-fit">
+          <h2 id="events-h" className="border-b border-line px-4 py-3 font-bold">Proctoring events</h2>
+          <div className="px-4">
+            {violations.length === 0 ? (
+              <EmptyState icon={ShieldCheck} title="Nothing recorded">No proctoring events were logged in this session.</EmptyState>
+            ) : (
+              <ViolationList violations={violations} />
+            )}
           </div>
-        )}
-
-        {/* Summary after grading */}
-        {!gradingMode && session.score !== null && (
-          <div className={`mt-6 p-4 rounded-xl ${passed ? 'bg-green-500/20 border border-green-500/30' : 'bg-red-500/20 border border-red-500/30'}`}>
-            <div className="flex justify-between items-center">
-              <div>
-                <p className="text-white font-semibold">Final Result</p>
-                <p className="text-2xl font-bold text-white">{session.score}/{maxScore} ({percentage.toFixed(1)}%)</p>
-              </div>
-              <div className={`text-xl font-bold ${passed ? 'text-green-400' : 'text-red-400'}`}>
-                {passed ? 'PASSED' : 'FAILED'}
-              </div>
-            </div>
-          </div>
-        )}
+        </section>
       </div>
-    </div>
+
+      <Modal
+        open={modal === 'flag'}
+        onClose={() => !busy && setModal(null)}
+        title="Flag this session?"
+        description="Flagged sessions are marked for review. The student is told their session is under review."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setModal(null)} disabled={busy}>Cancel</Button>
+            <Button variant="danger" icon={Flag} loading={busy} onClick={flag}>Flag session</Button>
+          </>
+        }
+      >
+        <Field as="textarea" label="Reason" rows={3} value={flagReason} onChange={(e) => setFlagReason(e.target.value)} placeholder="What did you notice?" />
+      </Modal>
+
+      <Modal
+        open={modal === 'reset'}
+        onClose={() => !busy && setModal(null)}
+        title={`Reset ${session.student?.name}'s face registration?`}
+        description="Their saved face data is deleted. They must register their face again before starting another exam."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setModal(null)} disabled={busy}>Cancel</Button>
+            <Button variant="danger" icon={RotateCcw} loading={busy} onClick={resetFace}>Reset face</Button>
+          </>
+        }
+      />
+    </>
   );
 }
